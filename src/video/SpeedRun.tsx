@@ -7,6 +7,7 @@ import {COLORS, FONTS, SAFE} from './theme';
 
 export const clamp = {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'} as const;
 export const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 export const EARTH_KM = 40075;
 
 const GLOW_FRAMES = 24; // how long a new track stays bright
@@ -448,9 +449,11 @@ export const Hud: React.FC<{
   return (
     <AbsoluteFill style={{color: COLORS.text, fontFamily: FONTS.sans}}>
       <div style={{position: 'absolute', top: SAFE.top, left: 72, right: 72, textShadow: shadow, opacity}}>
-        <div style={{color: COLORS.accent, fontWeight: 700, fontSize: 36, letterSpacing: 8}}>{MONTHS[date.getUTCMonth()]}</div>
-        <div style={{fontWeight: 900, fontSize: 200, lineHeight: 0.95, letterSpacing: -6, fontVariantNumeric: 'tabular-nums'}}>
-          {date.getUTCFullYear()}
+        <div style={{color: COLORS.accent, fontWeight: 700, fontSize: 36, letterSpacing: 8}}>
+          {timing.singleYear ? date.getUTCFullYear() : MONTHS[date.getUTCMonth()]}
+        </div>
+        <div style={{fontWeight: 900, fontSize: timing.singleYear ? 150 : 200, lineHeight: 0.95, letterSpacing: -6, fontVariantNumeric: 'tabular-nums'}}>
+          {timing.singleYear ? MONTH_NAMES[date.getUTCMonth()] : date.getUTCFullYear()}
         </div>
         {feature && (
           <div style={{marginTop: 14, opacity: banner, transform: `translateY(${(1 - banner) * 30}px)`}}>

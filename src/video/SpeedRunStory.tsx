@@ -11,7 +11,7 @@ import type {History} from '../core/extract';
 import {FadeOut, TextBlock} from './components';
 import {CityDots, clamp, EARTH_KM, Hud, Popups, ShowCountsContext, Tracks} from './SpeedRun';
 import {CityBackdrop} from './SpeedRunBackdrop';
-import {Highlights, makeTiming, SR, Timing, TimingContext, useTiming} from './speedrunTiming';
+import {Highlights, makeTiming, Period, SR, Timing, TimingContext, useTiming} from './speedrunTiming';
 import {fmt, HEIGHT, miles, WIDTH} from './constants';
 import {COLORS, FONTS, SAFE} from './theme';
 
@@ -163,7 +163,7 @@ const MorphMap: React.FC<{frame: number; cities: boolean; mapNames: boolean}> = 
 };
 
 const Outro: React.FC = () => {
-  const {history, firstYear, lastYear} = useTiming();
+  const {history, label} = useTiming();
   const t = history.totals;
   const laps = (t.km / EARTH_KM).toFixed(1);
   return (
@@ -173,7 +173,7 @@ const Outro: React.FC = () => {
         style={{background: `linear-gradient(180deg, ${COLORS.bg}ee 0%, ${COLORS.bg}cc ${SAFE.top + 260}px, transparent ${SAFE.top + 420}px)`}}
       />
       <TextBlock
-        kicker={`${firstYear === lastYear ? firstYear : `${firstYear} – ${lastYear}`} · ${t.countries} ${t.countries === 1 ? 'COUNTRY' : 'COUNTRIES'}`}
+        kicker={`${label} · ${t.countries} ${t.countries === 1 ? 'COUNTRY' : 'COUNTRIES'}`}
         title={`${fmt(miles(t.km))} miles.`}
         titleSize={110}
         caption={`${fmt(t.flights)} ${t.flights === 1 ? 'flight' : 'flights'}, ${laps}× around the Earth.`}
@@ -182,13 +182,13 @@ const Outro: React.FC = () => {
   );
 };
 
-export type TravelStoryProps = {history: History; highlights: Highlights; counts: boolean};
+export type TravelStoryProps = {history: History; highlights: Highlights; counts: boolean; period: Period};
 
 // The 9:16 Story: tilted globe speed run, city names collecting in the background, each arrival labeled at its
 // dot and flashed under the year with its flag; ends on a flat world map with the totals.
 // counts: show "×n" on repeat visits
-export const TravelStory: React.FC<TravelStoryProps> = ({history, highlights, counts}) => (
-  <TimingContext.Provider value={makeTiming(history, highlights)}>
+export const TravelStory: React.FC<TravelStoryProps> = ({history, highlights, counts, period}) => (
+  <TimingContext.Provider value={makeTiming(history, highlights, period)}>
     <ShowCountsContext.Provider value={counts}>
       <StoryBody />
     </ShowCountsContext.Provider>
@@ -201,6 +201,9 @@ const StoryBody: React.FC = () => {
   const {morphStart, outroStart, duration} = storyTimes(timing.sweepEnd);
   const years = timing.lastYear - timing.firstYear + 1;
   const seconds = Math.round(duration / SR.fps / 5) * 5;
+  // "16 years in 45 seconds" for long spans; "2026 in 30 seconds" or "MAR – AUG 2026 in 25 seconds" for short ones
+  const span = years >= 3 ? `${years} years` : timing.label;
+  const kicker = years >= 3 ? 'EVERY TRIP, EVER' : 'EVERY TRIP';
   return (
     <AbsoluteFill style={{background: `radial-gradient(circle at 50% 45%, #16203d 0%, ${COLORS.bg} 70%)`, fontFamily: FONTS.sans}}>
       <AbsoluteFill style={{opacity: interpolate(frame, [morphStart, morphStart + 40], [1, 0.45], clamp)}}>
@@ -211,7 +214,7 @@ const StoryBody: React.FC = () => {
 
       <Sequence durationInFrames={SR.sweepStart + 30}>
         <FadeOut at={SR.sweepStart + 10}>
-          <TextBlock kicker="EVERY TRIP, EVER" title={`${years} ${years === 1 ? 'year' : 'years'} in ${seconds} seconds`} titleSize={110} />
+          <TextBlock kicker={kicker} title={`${span} in ${seconds} seconds`} titleSize={110} />
         </FadeOut>
       </Sequence>
 

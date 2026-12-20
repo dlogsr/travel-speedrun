@@ -2,9 +2,9 @@ import {Player} from '@remotion/player';
 import {canRenderMediaOnWeb, renderMediaOnWeb} from '@remotion/web-renderer';
 import {useEffect, useMemo, useRef, useState} from 'react';
 import type {Airports, History, ManualFlight} from '../core/extract';
-import type {WorkerRequest, WorkerResponse} from '../core/worker';
+import type {Range, WorkerRequest, WorkerResponse} from '../core/worker';
 import {FPS, HEIGHT, WIDTH, fmt, miles} from '../video/constants';
-import {makeTiming, type Highlights} from '../video/speedrunTiming';
+import {makeTiming, periodLabel, type Highlights, type Period} from '../video/speedrunTiming';
 import {TravelStory, storyDuration, type TravelStoryProps} from '../video/SpeedRunStory';
 import {DEMO_ROUTES, HeroGlobe, Stamps, type Stamp} from './Decor';
 
@@ -19,6 +19,18 @@ const parsePasted = (text: string): ManualFlight[] =>
     .map((l) => l.trim().split(/[\s,\t]+/))
     .filter((p) => p.length >= 3 && /^\d{4}-\d{2}-\d{2}$/.test(p[0]))
     .map(([date, from, to, time]) => ({date, from: from.toUpperCase(), to: to.toUpperCase(), time: time ?? ''}));
+
+// Period picker: 'all', a year like '2026', or 'custom' (month to month)
+type Choice = string;
+const lastOfMonth = (ym: string) => {
+  const [y, m] = ym.split('-').map(Number);
+  return `${ym}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0')}`;
+};
+const toRange = (choice: Choice, custom: {from: string; to: string}): Range | null => {
+  if (/^\d{4}$/.test(choice)) return {from: `${choice}-01-01`, to: `${choice}-12-31`};
+  if (choice === 'custom' && custom.from && custom.to && custom.from <= custom.to) return {from: `${custom.from}-01`, to: lastOfMonth(custom.to)};
+  return null;
+};
 
 export const App: React.FC = () => {
   const [files, setFiles] = useState<File[]>([]);
@@ -38,6 +50,13 @@ export const App: React.FC = () => {
   const [counts, setCounts] = useState(true);
   const [render, setRender] = useState<{progress: number; url?: string; error?: string} | null>(null);
   const abort = useRef<AbortController | null>(null);
+  const worker = useRef<Worker | null>(null);
+  const [span, setSpan] = useState<Range | null>(null); // what the loaded Timeline covers
+  const [loaded, setLoaded] = useState(false);
+  const [choice, setChoice] = useState<Choice>('all');
+  const [custom, setCustom] = useState({from: '', to: ''});
+  const range = toRange(choice, custom);
+  const rangeKey = JSON.stringify(range);
 
   useEffect(() => {
     fetch(`${BASE}data/airports.json`).then((r) => r.json()).then(setAirports);
@@ -47,18 +66,43 @@ export const App: React.FC = () => {
   const badCode = (code: string) => code.length === 3 && airports && !airports[code.toUpperCase()];
   const validFlights = flights.filter((f) => /^\d{4}-\d{2}-\d{2}$/.test(f.date) && airports?.[f.from.toUpperCase()] && airports?.[f.to.toUpperCase()]);
 
+  // Dates the data covers: the Timeline plus any manual flights
+  const fullSpan: Range | null = useMemo(() => {
+    const days = validFlights.map((f) => f.date).sort();
+    const lo = [span?.from, days[0]].filter(Boolean).sort()[0];
+    const hi = [span?.to, days[days.length - 1]].filter(Boolean).sort().pop();
+    return lo && hi ? {from: lo, to: hi} : null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [span, JSON.stringify(validFlights)]);
+  const yearsInSpan = fullSpan ? Array.from({length: +fullSpan.to.slice(0, 4) - +fullSpan.from.slice(0, 4) + 1}, (_, i) => String(+fullSpan.to.slice(0, 4) - i)) : [];
+
+  const extractRange = (r: Range | null) => {
+    setError(null);
+    setRender(null);
+    worker.current?.postMessage({type: 'extract', manual: validFlights, range: r} satisfies WorkerRequest);
+  };
+
   const build = () => {
     setError(null);
     setHistory(null);
     setRender(null);
-    const worker = new Worker(new URL('../core/worker.ts', import.meta.url), {type: 'module'});
-    worker.onmessage = (e: MessageEvent<WorkerResponse>) => {
+    setLoaded(false);
+    worker.current?.terminate();
+    const w = new Worker(new URL('../core/worker.ts', import.meta.url), {type: 'module'});
+    worker.current = w;
+    w.onmessage = (e: MessageEvent<WorkerResponse>) => {
       const m = e.data;
       if (m.type === 'progress') setStatus(m.message);
-      else {
-        worker.terminate();
+      else if (m.type === 'loaded') {
+        setSpan(m.span);
+        setLoaded(true);
+        w.postMessage({type: 'extract', manual: validFlights, range} satisfies WorkerRequest);
+      } else {
         setStatus(null);
-        if (m.type === 'error') setError(m.message);
+        if (m.type === 'error') {
+          setError(m.message);
+          setHistory(null);
+        }
         else {
           setHistory(m.history);
           setRtwOn(m.history.rtw.map(() => true));
@@ -66,16 +110,38 @@ export const App: React.FC = () => {
         }
       }
     };
-    worker.postMessage({files, manual: validFlights, base: BASE} satisfies WorkerRequest);
+    w.postMessage({type: 'load', files, base: BASE} satisfies WorkerRequest);
   };
+  useEffect(() => () => worker.current?.terminate(), []);
+  // A new period re-runs extraction on the already-loaded Timeline
+  const lastKey = useRef(rangeKey);
+  useEffect(() => {
+    if (!loaded || lastKey.current === rangeKey) return;
+    lastKey.current = rangeKey;
+    extractRange(range);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rangeKey, loaded]);
+  useEffect(() => {
+    if (!loaded) lastKey.current = rangeKey;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loaded]);
 
   const highlights: Highlights | null = useMemo(() => {
     if (!history) return null;
     const spot = history.spotlightCandidates.find((c) => c.cc === spotCC);
     return {rtw: history.rtw.filter((_, i) => rtwOn[i]), spotlight: spot ? {name: spot.name, trips: spot.trips} : null};
   }, [history, rtwOn, spotCC]);
-  const props: TravelStoryProps | null = history && highlights ? {history, highlights, counts} : null;
-  const duration = history && highlights ? storyDuration(makeTiming(history, highlights)) : 1;
+  // The period the video covers: the picked range, trimmed to the dates there's data for
+  const period: Period | null = useMemo(() => {
+    if (!history) return null;
+    const end = new Date(Date.parse(history.startDay) + (history.nDays - 1) * 864e5).toISOString().slice(0, 10);
+    const data = fullSpan ?? {from: history.startDay, to: end};
+    if (!range) return data;
+    return {from: range.from > data.from ? range.from : data.from, to: range.to < data.to ? range.to : data.to};
+  }, [history, fullSpan, rangeKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const label = period ? periodLabel(period) : '';
+  const props: TravelStoryProps | null = history && highlights && period ? {history, highlights, counts, period} : null;
+  const duration = props ? storyDuration(makeTiming(props.history, props.highlights, props.period)) : 1;
 
   const exportVideo = async () => {
     if (!props) return;
@@ -132,7 +198,8 @@ export const App: React.FC = () => {
         return {country, trips: v.trips, years: a === b ? a : `${a}–${b}`};
       });
   }, [history]);
-  const years = history ? Math.floor((history.nDays - 1) / 365.25) + 1 : 0;
+  const allTime = !range;
+  const fileName = `travel-${allTime ? 'speedrun' : label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}.mp4`;
 
   const line = (label: string, value: string) => (
     <div className="ledger-line" key={label}>
@@ -156,11 +223,12 @@ export const App: React.FC = () => {
           </div>
           <div>
             <h1>
-              Every trip you&rsquo;ve ever taken<span className="cursor">_</span>
+              {history && !allTime ? <>Every trip of {label.toLowerCase().replace(/\b[a-z]{3}\b/g, (m) => m[0].toUpperCase() + m.slice(1))}</> : <>Every trip you&rsquo;ve ever taken</>}
+              <span className="cursor">_</span>
             </h1>
             <p className="tagline">
-              A log of every flight in your Google Maps Timeline, replayed on a spinning globe in under a minute. Typed up into a 9:16 video for
-              your Story.
+              A log of every flight in your Google Maps Timeline — all of it, or just one year — replayed on a spinning globe in under a minute.
+              Typed up into a 9:16 video for your Story.
             </p>
           </div>
         </header>
@@ -245,19 +313,43 @@ export const App: React.FC = () => {
               <button className="stamp-button" disabled={(!files.length && !validFlights.length) || !!status} onClick={build}>
                 {status ?? (history ? 'Rebuild my map' : 'Build my map')}
               </button>
+              {loaded && fullSpan && (
+                <div className="period">
+                  <label className="field has">
+                    <span className="label">period:</span>
+                    <select value={choice} onChange={(e) => setChoice(e.target.value)} aria-label="Period">
+                      <option value="all">all time ({periodLabel(fullSpan)})</option>
+                      {yearsInSpan.map((y) => (
+                        <option key={y} value={y}>
+                          {y} only
+                        </option>
+                      ))}
+                      <option value="custom">custom…</option>
+                    </select>
+                  </label>
+                  {choice === 'custom' && (
+                    <div className="row">
+                      <input type="month" aria-label="From" value={custom.from} min={fullSpan.from.slice(0, 7)} max={fullSpan.to.slice(0, 7)} onChange={(e) => setCustom({...custom, from: e.target.value})} />
+                      <span className="note">to</span>
+                      <input type="month" aria-label="To" value={custom.to} min={fullSpan.from.slice(0, 7)} max={fullSpan.to.slice(0, 7)} onChange={(e) => setCustom({...custom, to: e.target.value})} />
+                    </div>
+                  )}
+                  <p className="note">The video, its counters and the stamps all cover just this period.</p>
+                </div>
+              )}
               {error && <p className="error">× {error}</p>}
             </li>
 
             {history && t && (
               <li className="review">
-                <h2>Your travel, on record</h2>
+                <h2>Your travel, on record{allTime ? '' : ` — ${label}`}</h2>
                 <div className="ledger">
                   {line('flights', fmt(t.flights))}
                   {line('miles', fmt(miles(t.km)))}
                   {line('countries', String(t.countries))}
                   {line('trips abroad', `${t.tripsAbroad} · ${t.daysAbroad} days`)}
                   {line('around the earth', `${(t.km / 40075).toFixed(1)}×`)}
-                  {line('years', String(years))}
+                  {line('period', label)}
                 </div>
                 <p className="note">
                   {history.stats.inferred} flights were inferred from location jumps Google didn’t record; {history.stats.excluded} “flights” were
@@ -304,7 +396,7 @@ export const App: React.FC = () => {
                   <br />
                   goes here</div>
               )}
-              <div className="caption">{props ? `fig. 1 — ${Math.round(duration / FPS)} seconds, 1080 × 1920` : 'fig. 1 — preview'}</div>
+              <div className="caption">{props ? `fig. 1 — ${label}, ${Math.round(duration / FPS)} seconds` : 'fig. 1 — preview'}</div>
             </div>
             {props &&
               (!render || render.error ? (
@@ -316,7 +408,7 @@ export const App: React.FC = () => {
                   {render?.error && <p className="error">× {render.error}</p>}
                 </>
               ) : render.url ? (
-                <a className="stamp-button wide" href={render.url} download="travel-speedrun.mp4">
+                <a className="stamp-button wide" href={render.url} download={fileName}>
                   Download the video
                 </a>
               ) : (

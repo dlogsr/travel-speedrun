@@ -155,3 +155,11 @@ footer { margin-top: 30px; padding-top: 14px; border-top: 3px double var(--rule)
 @media (prefers-reduced-motion: reduce) {
   .cursor { animation: none; }
 }
+
+/* Period picker */
+.period { margin-top: 22px; max-width: 460px; }
+.period .field { cursor: default; }
+select { font: inherit; font-size: 15px; color: var(--ink); background: transparent; border: none; flex: 1; cursor: pointer; color-scheme: dark; }
+select:focus { outline: none; }
+input[type='month'] { color-scheme: dark; }
+.period .row { align-items: baseline; gap: 12px; }

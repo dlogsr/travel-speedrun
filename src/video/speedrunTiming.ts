@@ -19,6 +19,20 @@ export type Track = {f: number; pts: LonLat[]; abroad: boolean; win: number};
 export const GOLD = '#ffd166';
 export const SPOT_COLOR = '#ff5d73';
 
+/** The dates the video covers (inclusive, YYYY-MM-DD) */
+export type Period = {from: string; to: string};
+
+const MONTH_ABBR = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+/** "2026", "MAR – AUG 2026", "NOV 2025 – FEB 2026", or "2011 – 2026" */
+export const periodLabel = ({from, to}: Period) => {
+  const [y1, m1, d1] = from.split('-').map(Number);
+  const [y2, m2, d2] = to.split('-').map(Number);
+  const wholeYears = m1 === 1 && d1 <= 15 && m2 === 12 && d2 >= 15;
+  if (y1 === y2) return wholeYears ? `${y1}` : m1 === m2 ? `${MONTH_ABBR[m1 - 1]} ${y1}` : `${MONTH_ABBR[m1 - 1]} – ${MONTH_ABBR[m2 - 1]} ${y1}`;
+  if (wholeYears || y2 - y1 >= 3) return `${y1} – ${y2}`;
+  return `${MONTH_ABBR[m1 - 1]} ${y1} – ${MONTH_ABBR[m2 - 1]} ${y2}`;
+};
+
 export type Highlights = {
   rtw: RtwTrip[]; // round-the-world trips to ride along on
   spotlight: {name: string; trips: TripWindow[]} | null; // e.g. every trip to Japan, in red
@@ -33,7 +47,7 @@ const MIN_SWEEP = 600; // ~25s run minimum
 const MAX_SWEEP = 1400; // ~55s with the ending
 const rtwFrames = (days: number) => Math.min(Math.max(60 + days * 8, 120), 240);
 
-const build = (history: History, hl: Highlights) => {
+const build = (history: History, hl: Highlights, period: Period) => {
   const START_MS = Date.parse(history.startDay);
   const ll = ([lat, lon]: number[]): LonLat => [lon, lat];
 
@@ -292,11 +306,16 @@ const build = (history: History, hl: Highlights) => {
     return {...settle, lon: settle.lon + Math.max(0, f - 20) * 0.9};
   };
 
-  const firstYear = Number(history.startDay.slice(0, 4));
+  const firstYear = Number(period.from.slice(0, 4));
+  const lastYear = Number(period.to.slice(0, 4));
   return {
     history,
+    period,
+    label: periodLabel(period),
     firstYear,
-    lastYear: firstYear + Math.floor((history.nDays - 1) / 365.25),
+    lastYear,
+    // Within one calendar year the year never changes, so the HUD shows the month big instead
+    singleYear: firstYear === lastYear,
     sweepEnd,
     duration,
     frameOfDay,
@@ -315,11 +334,11 @@ const build = (history: History, hl: Highlights) => {
 
 export type Timing = ReturnType<typeof build>;
 const cache = new WeakMap<History, Map<string, Timing>>();
-export const makeTiming = (history: History, hl: Highlights): Timing => {
-  const key = JSON.stringify(hl);
+export const makeTiming = (history: History, hl: Highlights, period: Period): Timing => {
+  const key = JSON.stringify([hl, period]);
   const byHl = cache.get(history) ?? new Map<string, Timing>();
   cache.set(history, byHl);
-  if (!byHl.has(key)) byHl.set(key, build(history, hl));
+  if (!byHl.has(key)) byHl.set(key, build(history, hl, period));
   return byHl.get(key)!;
 };
 export const TimingContext = createContext<Timing | null>(null);
