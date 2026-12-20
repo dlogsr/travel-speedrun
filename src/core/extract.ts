@@ -30,7 +30,7 @@ export type History = {
   rtw: RtwTrip[];
   spotlightCandidates: SpotlightCandidate[];
   tripsAbroad: TripAbroad[];
-  stats: {inferred: number; manual: number; excluded: number};
+  stats: {inferred: number; corrected: number; manual: number; excluded: number};
 };
 
 const toRad = (d: number) => (d * Math.PI) / 180;
@@ -181,6 +181,28 @@ export const extract = (timeline: Seg[], manual: Seg[], cityRows: CityRow[]): Hi
     // Google sometimes labels drives and trains as FLYING; real flights average well over this
     .filter((f) => !f.dur || f.km / (f.dur * 24) >= MIN_FLIGHT_KMH)
     .sort((a, b) => a.t - b.t);
+  // Google sometimes logs the wrong landing airport, even on another continent: if you're seen
+  // somewhere else within half an hour of landing, too far to have got there by ground, that's where it landed
+  const fixStays = segs.filter((s) => s.visit && !s.manual).sort((a, b) => a.start - b.start);
+  const pathPts = segs.flatMap((s) => s.path ?? []);
+  let corrected = 0;
+  for (const f of flights) {
+    if (!f.seg || f.seg.manual) continue;
+    let lo = 0;
+    let hi = fixStays.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (fixStays[mid].start < f.seg.end - 600e3) lo = mid + 1;
+      else hi = mid;
+    }
+    const after = fixStays[lo];
+    if (!after || after.start - f.seg.end > 1800e3 || haversineKm(after.visit!.ll, f.to) < 300) continue;
+    // ...unless GPS actually put you at Google's airport (a right airport with a wrong landing time)
+    if (pathPts.some((p) => p.t >= f.seg!.start && p.t <= after.start && haversineKm(p.ll, f.to!) < 100)) continue;
+    corrected++;
+    f.to = after.visit!.ll;
+    Object.assign(f, {km: Math.round(haversineKm(f.from, f.to)), abroad: abroad(f.from) || abroad(f.to)});
+  }
   const flightSegs = new Set(flights.map((f) => f.seg));
   const excluded = segs.filter((s) => s.activity?.type === 'FLYING' && !flightSegs.has(s)).length;
   const sameFlight = (a: Flight, b: Flight) => Math.abs(a.t - b.t) < 1 && haversineKm(a.from, b.from) < 150 && haversineKm(a.to, b.to) < 150;
@@ -416,6 +438,6 @@ export const extract = (timeline: Seg[], manual: Seg[], cityRows: CityRow[]): Hi
         rtw: rtwCandidates.includes(tr),
       };
     }),
-    stats: {inferred: keptInferred.length, manual: flights.filter((f) => f.source === 'manual').length, excluded},
+    stats: {inferred: keptInferred.length, corrected, manual: flights.filter((f) => f.source === 'manual').length, excluded},
   };
 };
