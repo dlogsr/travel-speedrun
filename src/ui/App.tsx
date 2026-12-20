@@ -6,6 +6,7 @@ import type {WorkerRequest, WorkerResponse} from '../core/worker';
 import {FPS, HEIGHT, WIDTH, fmt, miles} from '../video/constants';
 import {makeTiming, type Highlights} from '../video/speedrunTiming';
 import {TravelStory, storyDuration, type TravelStoryProps} from '../video/SpeedRunStory';
+import {DEMO_ROUTES, HeroGlobe, Stamps, type Stamp} from './Decor';
 
 const BASE = import.meta.env.BASE_URL;
 const FLIGHTS_KEY = 'travel-speedrun:flights';
@@ -103,197 +104,238 @@ export const App: React.FC = () => {
   };
 
   const t = history?.totals;
+  // The hero globe shows sample routes until there's real data, then your own (longest first)
+  const routes = useMemo(() => {
+    if (!history) return DEMO_ROUTES;
+    const flipped = (ll: [number, number]): [number, number] => [ll[1], ll[0]];
+    return [...history.flights]
+      .sort((a, b) => b.km - a.km)
+      .slice(0, 90)
+      .map((f) => [flipped(f.from), flipped(f.to)] as [[number, number], [number, number]]);
+  }, [history]);
+  // Passport stamps: countries by number of separate trips
+  const stamps: Stamp[] = useMemo(() => {
+    if (!history) return [];
+    const by = new Map<string, {trips: number; first: string; last: string}>();
+    for (const tr of history.tripsAbroad)
+      for (const c of tr.countries) {
+        const v = by.get(c) ?? {trips: 0, first: tr.start, last: tr.start};
+        v.trips++;
+        v.last = tr.start;
+        by.set(c, v);
+      }
+    return [...by]
+      .sort((a, b) => b[1].trips - a[1].trips)
+      .slice(0, 6)
+      .map(([country, v]) => {
+        const [a, b] = [v.first.slice(0, 4), v.last.slice(0, 4)];
+        return {country, trips: v.trips, years: a === b ? a : `${a}–${b}`};
+      });
+  }, [history]);
+  const years = history ? Math.floor((history.nDays - 1) / 365.25) + 1 : 0;
+
+  const line = (label: string, value: string) => (
+    <div className="ledger-line" key={label}>
+      <span>{label}</span>
+      <i />
+      <b>{value}</b>
+    </div>
+  );
+
   return (
-    <main>
-      <header>
-        <h1>Travel speed run</h1>
-        <p className="muted">
-          Turn your Google Maps Timeline and flights into a 9:16 globe video. Everything runs in your browser — your location history never
-          leaves this device.
-        </p>
-      </header>
-
-      <section>
-        <h2>1. Your Timeline</h2>
-        <p className="muted small">
-          In Google Maps on your phone: profile picture → <b>Your Timeline</b> → ⋮ → <b>Export Timeline data</b> (Android), or Settings → Personal
-          content → <b>Export Timeline data</b> (iPhone). Older Takeout “Semantic Location History” files work too. Optional if you add flights
-          below.
-        </p>
-        <label className="drop">
-          <input type="file" accept=".json,application/json" multiple onChange={(e) => setFiles([...(e.target.files ?? [])])} />
-          {files.length ? files.map((f) => `${f.name} (${(f.size / 1e6).toFixed(0)} MB)`).join(', ') : 'Choose Timeline.json (or drop it here)'}
-        </label>
-      </section>
-
-      <section>
-        <h2>2. Flights</h2>
-        <p className="muted small">
-          Add trips the Timeline is missing (older years, or when location was off). Airport codes like SFO → NRT; time is local departure and
-          optional.
-        </p>
-        <table className="flights">
-          <thead>
-            <tr>
-              <th>Date</th>
-              <th>From</th>
-              <th>To</th>
-              <th>Time</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {flights.map((f, i) => (
-              <tr key={i}>
-                {(['date', 'from', 'to', 'time'] as const).map((k) => (
-                  <td key={k}>
-                    <input
-                      value={f[k] ?? ''}
-                      type={k === 'date' ? 'date' : k === 'time' ? 'time' : 'text'}
-                      maxLength={k === 'from' || k === 'to' ? 3 : undefined}
-                      placeholder={k === 'from' ? 'SFO' : k === 'to' ? 'NRT' : undefined}
-                      className={(k === 'from' || k === 'to') && badCode(f[k]) ? 'bad' : ''}
-                      title={k === 'from' || k === 'to' ? airports?.[f[k].toUpperCase()]?.[0] : undefined}
-                      onChange={(e) => setFlights(flights.map((x, j) => (j === i ? {...x, [k]: k === 'from' || k === 'to' ? e.target.value.toUpperCase() : e.target.value} : x)))}
-                    />
-                  </td>
-                ))}
-                <td>
-                  <button className="link" onClick={() => setFlights(flights.filter((_, j) => j !== i))}>
-                    Remove
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <div className="row">
-          <button onClick={() => setFlights([...flights, emptyRow()])}>Add flight</button>
-          <details>
-            <summary>Paste a list</summary>
-            <textarea
-              placeholder={'2019-05-04, JFK, LHR, 18:30\n2019-05-12, LHR, JFK'}
-              onBlur={(e) => {
-                const rows = parsePasted(e.target.value);
-                if (rows.length) setFlights([...flights.filter((f) => f.date || f.from || f.to), ...rows]);
-                e.target.value = '';
-              }}
-            />
-          </details>
+    <div className="page">
+      <div className="sheet">
+        <div className="masthead">
+          <span>TRAVEL SPEED RUN · FORM TSR-1</span>
+          <span>PROCESSED ON THIS DEVICE — NOTHING IS UPLOADED</span>
         </div>
-      </section>
 
-      <section>
-        <button className="primary" disabled={(!files.length && !validFlights.length) || !!status} onClick={build}>
-          {status ?? 'Build my map'}
-        </button>
-        {error && <p className="error">{error}</p>}
-      </section>
-
-      {history && t && highlights && props && (
-        <>
-          <section>
-            <h2>3. Review</h2>
-            <div className="stats">
-              <div>
-                <b>{fmt(t.flights)}</b>
-                <span>flights</span>
-              </div>
-              <div>
-                <b>{fmt(miles(t.km))}</b>
-                <span>miles</span>
-              </div>
-              <div>
-                <b>{t.countries}</b>
-                <span>countries</span>
-              </div>
-              <div>
-                <b>{t.tripsAbroad}</b>
-                <span>trips abroad</span>
-              </div>
-            </div>
-            <p className="muted small">
-              {history.stats.inferred} flights were inferred from location jumps Google didn’t record; {history.stats.excluded} “flights” were dropped
-              as drives, trains or GPS glitches.
+        <header className="title-block">
+          <div className="globe-wrap">
+            <HeroGlobe routes={routes} size={560} />
+          </div>
+          <div>
+            <h1>
+              Every trip you&rsquo;ve ever taken<span className="cursor">_</span>
+            </h1>
+            <p className="tagline">
+              A log of every flight in your Google Maps Timeline, replayed on a spinning globe in under a minute. Typed up into a 9:16 video for
+              your Story.
             </p>
-            {history.rtw.length > 0 && (
-              <div className="option">
-                <h3>Round-the-world trips (gold, slow motion)</h3>
-                {history.rtw.map((r, i) => (
-                  <label key={i}>
-                    <input type="checkbox" checked={rtwOn[i] ?? false} onChange={(e) => setRtwOn(rtwOn.map((v, j) => (j === i ? e.target.checked : v)))} />
-                    {r.subtitle} · {r.days} days
-                  </label>
-                ))}
-              </div>
-            )}
-            <div className="option">
-              <h3>Spotlight country (red, every trip called out)</h3>
-              <select value={spotCC} onChange={(e) => setSpotCC(e.target.value)}>
-                <option value="">None</option>
-                {history.spotlightCandidates.map((c) => (
-                  <option key={c.cc} value={c.cc}>
-                    {c.name} · {c.trips.length} trips
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="option">
-              <label>
-                <input type="checkbox" checked={counts} onChange={(e) => setCounts(e.target.checked)} /> Show “×n” on repeat visits
+          </div>
+        </header>
+
+        <div className="body">
+          <ol className="form">
+            <li>
+              <h2>Your Timeline</h2>
+              <label
+                className={`field file ${files.length ? 'has' : ''}`}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setFiles([...e.dataTransfer.files].filter((f) => f.name.toLowerCase().endsWith('.json')));
+                }}
+              >
+                <input type="file" accept=".json,application/json" multiple onChange={(e) => setFiles([...(e.target.files ?? [])])} />
+                <span className="label">file:</span>
+                <span className="value">{files.length ? files.map((f) => `${f.name} (${(f.size / 1e6).toFixed(0)} MB)`).join(', ') : 'drop Timeline.json here'}</span>
+                <span className="bracket">[ choose ]</span>
               </label>
-            </div>
-          </section>
+              <details className="note">
+                <summary>where do I get it?</summary>
+                <p>
+                  Google Maps on your phone → profile picture → Your Timeline → ⋮ → Export Timeline data (Android), or Settings → Personal content →
+                  Export Timeline data (iPhone). Older Takeout “Semantic Location History” files work too.
+                </p>
+              </details>
+            </li>
 
-          <section>
-            <h2>4. Preview</h2>
-            <div className="player">
-              <Player
-                component={TravelStory}
-                inputProps={props}
-                durationInFrames={duration}
-                fps={FPS}
-                compositionWidth={WIDTH}
-                compositionHeight={HEIGHT}
-                style={{width: 360, height: 640}}
-                controls
-                loop
-                acknowledgeRemotionLicense
-              />
-            </div>
-          </section>
-
-          <section>
-            <h2>5. Download</h2>
-            {!render || render.error ? (
-              <>
-                <button className="primary" onClick={exportVideo}>
-                  Make MP4 ({Math.round(duration / FPS)}s)
-                </button>
-                <p className="muted small">Takes a few minutes in Chrome on a computer. Keep this tab open.</p>
-                {render?.error && <p className="error">{render.error}</p>}
-              </>
-            ) : render.url ? (
-              <a className="primary button" href={render.url} download="travel-speedrun.mp4">
-                Download travel-speedrun.mp4
-              </a>
-            ) : (
+            <li>
+              <h2>Flights it missed</h2>
+              <p className="note">Older years, or trips with location off. Airport codes; time is optional.</p>
+              {flights.length > 0 && (
+                <div className="flight-head">
+                  <span>date</span>
+                  <span>from</span>
+                  <span>to</span>
+                  <span>time</span>
+                </div>
+              )}
+              {flights.map((f, i) => (
+                <div className="flight-row" key={i}>
+                  <input type="date" value={f.date} onChange={(e) => setFlights(flights.map((x, j) => (j === i ? {...x, date: e.target.value} : x)))} />
+                  {(['from', 'to'] as const).map((k) => (
+                    <input
+                      key={k}
+                      className={`code ${badCode(f[k]) ? 'bad' : ''}`}
+                      value={f[k]}
+                      maxLength={3}
+                      placeholder={k === 'from' ? 'JFK' : 'LHR'}
+                      title={airports?.[f[k].toUpperCase()]?.[0]}
+                      onChange={(e) => setFlights(flights.map((x, j) => (j === i ? {...x, [k]: e.target.value.toUpperCase()} : x)))}
+                    />
+                  ))}
+                  <input type="time" value={f.time ?? ''} onChange={(e) => setFlights(flights.map((x, j) => (j === i ? {...x, time: e.target.value} : x)))} />
+                  <button className="bracket x" aria-label="Remove flight" onClick={() => setFlights(flights.filter((_, j) => j !== i))}>
+                    [x]
+                  </button>
+                </div>
+              ))}
               <div className="row">
-                <progress value={render.progress} max={1} />
-                <span>{Math.round(render.progress * 100)}%</span>
-                <button className="link" onClick={() => abort.current?.abort()}>
-                  Stop
+                <button className="bracket" onClick={() => setFlights([...flights, emptyRow()])}>
+                  [ + add a flight ]
                 </button>
+                <details className="note paste">
+                  <summary>[ paste a list ]</summary>
+                  <textarea
+                    placeholder={'2019-05-04, JFK, LHR, 18:30\n2019-05-12, LHR, JFK'}
+                    onBlur={(e) => {
+                      const rows = parsePasted(e.target.value);
+                      if (rows.length) setFlights([...flights.filter((f) => f.date || f.from || f.to), ...rows]);
+                      e.target.value = '';
+                    }}
+                  />
+                </details>
               </div>
+            </li>
+
+            <li>
+              <h2>Build it</h2>
+              <button className="stamp-button" disabled={(!files.length && !validFlights.length) || !!status} onClick={build}>
+                {status ?? (history ? 'Rebuild my map' : 'Build my map')}
+              </button>
+              {error && <p className="error">× {error}</p>}
+            </li>
+
+            {history && t && (
+              <li className="review">
+                <h2>Your travel, on record</h2>
+                <div className="ledger">
+                  {line('flights', fmt(t.flights))}
+                  {line('miles', fmt(miles(t.km)))}
+                  {line('countries', String(t.countries))}
+                  {line('trips abroad', `${t.tripsAbroad} · ${t.daysAbroad} days`)}
+                  {line('around the earth', `${(t.km / 40075).toFixed(1)}×`)}
+                  {line('years', String(years))}
+                </div>
+                <p className="note">
+                  {history.stats.inferred} flights were inferred from location jumps Google didn’t record; {history.stats.excluded} “flights” were
+                  really drives, trains or GPS glitches.
+                </p>
+                <h3>Highlights</h3>
+                <div className="checks">
+                  {history.rtw.map((r, i) => (
+                    <button key={i} className={`check gold ${rtwOn[i] ? 'on' : ''}`} onClick={() => setRtwOn(rtwOn.map((v, j) => (j === i ? !v : v)))}>
+                      <span>[{rtwOn[i] ? 'x' : ' '}]</span> {r.title} — {r.subtitle}, {r.days} days
+                    </button>
+                  ))}
+                  {history.spotlightCandidates.slice(0, 3).map((c) => (
+                    <button key={c.cc} className={`check red ${spotCC === c.cc ? 'on' : ''}`} onClick={() => setSpotCC(spotCC === c.cc ? '' : c.cc)}>
+                      <span>[{spotCC === c.cc ? 'x' : ' '}]</span> spotlight {c.name}, every trip in red ({c.trips.length})
+                    </button>
+                  ))}
+                  <button className={`check ${counts ? 'on' : ''}`} onClick={() => setCounts(!counts)}>
+                    <span>[{counts ? 'x' : ' '}]</span> show ×n on repeat visits
+                  </button>
+                </div>
+              </li>
             )}
-          </section>
-        </>
-      )}
-      <footer className="muted small">
-        City names from <a href="https://www.geonames.org/">GeoNames</a> (CC BY 4.0), airports from{' '}
-        <a href="https://ourairports.com/">OurAirports</a>, map from <a href="https://www.naturalearthdata.com/">Natural Earth</a>. Video made
-        with <a href="https://www.remotion.dev/">Remotion</a>.
-      </footer>
-    </main>
+          </ol>
+
+          <aside className="margin">
+            <div className="photo">
+              <div className="tape" />
+              {props ? (
+                <Player
+                  component={TravelStory}
+                  inputProps={props}
+                  durationInFrames={duration}
+                  fps={FPS}
+                  compositionWidth={WIDTH}
+                  compositionHeight={HEIGHT}
+                  style={{width: '100%', aspectRatio: '9 / 16'}}
+                  controls
+                  loop
+                  acknowledgeRemotionLicense
+                />
+              ) : (
+                <div className="photo-empty">your video
+                  <br />
+                  goes here</div>
+              )}
+              <div className="caption">{props ? `fig. 1 — ${Math.round(duration / FPS)} seconds, 1080 × 1920` : 'fig. 1 — preview'}</div>
+            </div>
+            {props &&
+              (!render || render.error ? (
+                <>
+                  <button className="stamp-button wide" onClick={exportVideo}>
+                    Make my video
+                  </button>
+                  <p className="note center">a few minutes in Chrome on a computer — keep this tab open</p>
+                  {render?.error && <p className="error">× {render.error}</p>}
+                </>
+              ) : render.url ? (
+                <a className="stamp-button wide" href={render.url} download="travel-speedrun.mp4">
+                  Download the video
+                </a>
+              ) : (
+                <div className="typed-progress">
+                  <span>rendering {'█'.repeat(Math.round(render.progress * 16)).padEnd(16, '░')} {Math.round(render.progress * 100)}%</span>
+                  <button className="bracket x" aria-label="Stop" onClick={() => abort.current?.abort()}>
+                    [stop]
+                  </button>
+                </div>
+              ))}
+            {stamps.length > 0 && <Stamps stamps={stamps} />}
+          </aside>
+        </div>
+
+        <footer>
+          — City names from <a href="https://www.geonames.org/">GeoNames</a> (CC BY 4.0) · airports from <a href="https://ourairports.com/">OurAirports</a> ·
+          map from <a href="https://www.naturalearthdata.com/">Natural Earth</a> · video by <a href="https://www.remotion.dev/">Remotion</a> —
+        </footer>
+      </div>
+    </div>
   );
 };
