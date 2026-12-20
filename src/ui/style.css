@@ -1,0 +1,46 @@
+:root {
+  color-scheme: dark;
+  --bg: #0b1020;
+  --panel: #131a30;
+  --line: #26304d;
+  --text: #f6f3ee;
+  --muted: #b8bccb;
+  --accent: #ff7a45;
+  font-family: Inter, system-ui, -apple-system, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+}
+body { margin: 0; }
+main { max-width: 760px; margin: 0 auto; padding: 32px 20px 80px; }
+h1 { font-size: 40px; letter-spacing: -1px; margin: 0 0 8px; }
+h2 { font-size: 20px; margin: 0 0 8px; }
+h3 { font-size: 15px; margin: 0 0 8px; }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px; margin: 16px 0; }
+.muted { color: var(--muted); }
+.small { font-size: 14px; line-height: 1.45; }
+.error { color: #ff8a8a; }
+.drop { display: block; border: 2px dashed var(--line); border-radius: 12px; padding: 24px; text-align: center; cursor: pointer; color: var(--muted); }
+.drop input { display: none; }
+.flights { width: 100%; border-collapse: collapse; margin-bottom: 10px; }
+.flights th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 600; padding: 4px; }
+.flights td { padding: 3px 4px; }
+.flights input { width: 100%; box-sizing: border-box; }
+input, select, textarea { background: #0e1426; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; font: inherit; }
+input.bad { border-color: #ff8a8a; }
+textarea { width: 100%; min-height: 80px; margin-top: 8px; box-sizing: border-box; }
+button, .button { background: #222b48; color: var(--text); border: 1px solid var(--line); border-radius: 9px; padding: 9px 14px; font: inherit; cursor: pointer; text-decoration: none; display: inline-block; }
+button.primary, .button.primary { background: var(--accent); border-color: var(--accent); color: #1a0d05; font-weight: 700; }
+button:disabled { opacity: 0.5; cursor: default; }
+button.link { background: none; border: none; color: var(--muted); padding: 4px; text-decoration: underline; }
+.row { display: flex; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
+.row details { flex: 1; }
+.stats { display: flex; gap: 12px; margin-bottom: 8px; }
+.stats div { flex: 1; background: #0e1426; border-radius: 10px; padding: 10px; text-align: center; }
+.stats b { display: block; font-size: 24px; }
+.stats span { font-size: 12px; color: var(--muted); letter-spacing: 1px; text-transform: uppercase; }
+.option { margin-top: 14px; }
+.option label { display: block; margin: 4px 0; }
+.player { display: flex; justify-content: center; }
+progress { flex: 1; height: 14px; }
+footer { margin-top: 24px; text-align: center; }
+footer a { color: var(--muted); }

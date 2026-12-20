@@ -1,0 +1,6 @@
+node_modules
+dist
+# Never commit anyone's location history
+*Timeline*.json
+*timeline*.json
+tsconfig.tsbuildinfo
