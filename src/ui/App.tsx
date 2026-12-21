@@ -253,9 +253,13 @@ export const App: React.FC = () => {
               <details className="note">
                 <summary>where do I get it?</summary>
                 <p>
-                  Google Maps on your phone → profile picture → Your Timeline → ⋮ → Export Timeline data (Android), or Settings → Personal content →
-                  Export Timeline data (iPhone). Older Takeout “Semantic Location History” files work too.
+                  <b>iPhone:</b> Google Maps app → profile picture → Settings → Location &amp; Privacy → Export Timeline data, then save the JSON file
+                  from the share sheet (e.g. Save to Files).
                 </p>
+                <p>
+                  <b>Android:</b> Google Maps → profile picture → Your Timeline → ⋮ → Export Timeline data.
+                </p>
+                <p>Older Takeout “Semantic Location History” files work too.</p>
               </details>
             </li>
 
