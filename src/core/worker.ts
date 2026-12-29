@@ -1,16 +1,15 @@
 // Runs the heavy part off the main thread. The Timeline file(s) are parsed once and kept here; each date range
-// the user picks re-runs extraction on just that slice (about a second, vs. re-reading a 100 MB file).
-import {extract, manualToSegments, type Airports, type CityRow, type History, type ManualFlight} from './extract';
+// the user picks re-runs extraction (about a second, vs. re-reading a 100 MB file).
+import {extract, manualToSegments, type Airports, type CityRow, type History, type ManualFlight, type Range} from './extract';
 import {normalizeTimeline, type Seg} from './normalize';
 
-export type Range = {from: string; to: string}; // YYYY-MM-DD, inclusive
 export type WorkerRequest =
   | {type: 'load'; files: File[]; base: string}
   | {type: 'extract'; manual: ManualFlight[]; range: Range | null};
 export type WorkerResponse =
   | {type: 'progress'; message: string}
   | {type: 'loaded'; span: Range | null} // dates the Timeline covers (null with no Timeline)
-  | {type: 'done'; history: History}
+  | {type: 'done'; history: History; range: Range | null}
   | {type: 'error'; message: string};
 
 let data: Promise<{cities: CityRow[]; airports: Airports}> | null = null;
@@ -23,12 +22,6 @@ let timeline: Seg[] = [];
 
 const post = (m: WorkerResponse) => self.postMessage(m);
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
-const inRange = (range: Range | null) => {
-  if (!range) return () => true;
-  const from = Date.parse(`${range.from}T00:00:00Z`);
-  const to = Date.parse(`${range.to}T00:00:00Z`) + 864e5;
-  return (s: Seg) => s.start >= from && s.start < to;
-};
 
 self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
   try {
@@ -60,11 +53,7 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
     }
     post({type: 'progress', message: 'Finding flights, trips and cities…'});
     const {cities, airports} = await loadData();
-    const keep = inRange(req.range);
-    const segs = timeline.filter(keep);
-    const manual = manualToSegments(req.manual, airports).filter(keep);
-    if (!segs.length && !manual.length) throw new Error('No travel in that date range.');
-    post({type: 'done', history: extract(segs, manual, cities)});
+    post({type: 'done', history: extract(timeline, manualToSegments(req.manual, airports), cities, req.range), range: req.range});
   } catch (err) {
     post({type: 'error', message: err instanceof Error ? err.message : String(err)});
   }

@@ -5,6 +5,7 @@ import {geoInterpolate} from 'd3-geo';
 import {createContext, useContext} from 'react';
 import type {History, RtwTrip, TripWindow} from '../core/extract';
 import {Camera, lerpCamera, lonDelta} from './camera';
+import {mergeTrails} from './detail';
 
 export const SR = {
   fps: 30,
@@ -36,6 +37,7 @@ export const periodLabel = ({from, to}: Period) => {
 export type Highlights = {
   rtw: RtwTrip[]; // round-the-world trips to ride along on
   spotlight: {name: string; trips: TripWindow[]} | null; // e.g. every trip to Japan, in red
+  trip: {title: string; subtitle: string; days: number} | null; // the whole video is this one trip, ridden along with
 };
 
 // Pacing (frames): highlighted trips get fixed slow-motion windows; each city stop outside them gets a little time
@@ -45,11 +47,18 @@ const ABROAD_CITY_FRAMES = 5;
 const BASE_FRAMES = 180; // everything else (the years at home)
 const MIN_SWEEP = 600; // ~25s run minimum
 const MAX_SWEEP = 1400; // ~55s with the ending
+// Single-trip videos: frames for each flight, each city stop, and all the time in between
+const legFrames = (km: number) => Math.min(Math.max(20 + km / 200, 24), 75);
+const TRIP_CITY_FRAMES = 24;
+const TRIP_BASE_FRAMES = 40;
+const MIN_TRIP_SWEEP = 240;
+const MAX_TRIP_SWEEP = 900;
 const rtwFrames = (days: number) => Math.min(Math.max(60 + days * 8, 120), 240);
 
 const build = (history: History, hl: Highlights, period: Period) => {
   const START_MS = Date.parse(history.startDay);
   const ll = ([lat, lon]: number[]): LonLat => [lon, lat];
+  const {trip} = hl;
 
   // ---- Highlighted windows ----
   const rtwWindows = hl.rtw.map((x) => ({
@@ -75,14 +84,19 @@ const build = (history: History, hl: Highlights, period: Period) => {
       color: SPOT_COLOR,
       key: 'spot',
     }));
-  const WINDOWS = [...rtwWindows, ...spotWindows];
+  const tripFrames =
+    TRIP_BASE_FRAMES + history.flights.reduce((a, x) => a + legFrames(x.km), 0) + history.cities.length * TRIP_CITY_FRAMES;
+  const tripSweep = Math.round(Math.min(Math.max(tripFrames, MIN_TRIP_SWEEP), MAX_TRIP_SWEEP));
+  const WINDOWS = trip
+    ? [{startDay: 0, endDay: history.nDays, frames: tripSweep, title: trip.title, subtitle: trip.subtitle, color: GOLD, key: 'rtw'}]
+    : [...rtwWindows, ...spotWindows];
   const windowAt = (day: number) => WINDOWS.findIndex((w) => day >= w.startDay && day < w.endDay);
   const windowFrames = WINDOWS.reduce((a, x) => a + x.frames, 0);
 
   // ---- How long the run is: sized to how much travel there is ----
   const outsideCities = history.cities.filter((c) => windowAt(c.t) < 0);
   const cityFrames = outsideCities.reduce((a, c) => a + (c.abroad ? ABROAD_CITY_FRAMES : CITY_FRAMES), 0);
-  const sweepEnd = Math.round(Math.min(Math.max(SR.sweepStart + windowFrames + cityFrames + BASE_FRAMES, MIN_SWEEP), MAX_SWEEP));
+  const sweepEnd = trip ? SR.sweepStart + tripSweep : Math.round(Math.min(Math.max(SR.sweepStart + windowFrames + cityFrames + BASE_FRAMES, MIN_SWEEP), MAX_SWEEP));
   const sweepLen = sweepEnd - SR.sweepStart;
   const duration = sweepEnd + SR.outroFrames;
 
@@ -117,7 +131,7 @@ const build = (history: History, hl: Highlights, period: Period) => {
   for (const x of history.flights)
     for (let h = Math.floor(x.t * 24); h < Math.ceil((x.t + x.dur) * 24); h++) if (winOfHour[h] >= 0) weights[h] = IN_FLIGHT_SLOWDOWN;
   // Rescale so each highlighted window gets exactly its frame budget
-  if (WINDOWS.length) {
+  if (WINDOWS.length && !trip) {
     const restWeight = weights.reduce((a, w, h) => a + (winOfHour[h] < 0 ? w : 0), 0);
     const perFrame = restWeight / Math.max(1, sweepLen - windowFrames);
     const sums = WINDOWS.map(() => 0);
@@ -126,6 +140,17 @@ const build = (history: History, hl: Highlights, period: Period) => {
       const i = winOfHour[h];
       if (i >= 0 && sums[i] > 0) weights[h] *= (WINDOWS[i].frames * perFrame) / sums[i];
     }
+  }
+  // One trip: each flight and city stop gets its own frames, so a long stay doesn't crowd out the travel
+  if (trip) {
+    weights.fill(TRIP_BASE_FRAMES / nHours);
+    const spend = (from: number, to: number, frames: number) => {
+      const h0 = Math.min(Math.max(Math.floor(from), 0), nHours - 1);
+      const h1 = Math.min(Math.max(Math.ceil(to), h0 + 1), nHours);
+      for (let h = h0; h < h1; h++) weights[h] += frames / (h1 - h0);
+    };
+    for (const x of history.flights) spend(x.t * 24, (x.t + x.dur) * 24, legFrames(x.km));
+    for (const c of history.cities) spend(c.t * 24, c.t * 24 + 24, TRIP_CITY_FRAMES);
   }
   const cum = [0];
   for (const w of weights) cum.push(cum[cum.length - 1] + w);
@@ -159,7 +184,10 @@ const build = (history: History, hl: Highlights, period: Period) => {
     return {f, fly: Math.max(frameOfDay(x.t + x.dur) - f, 10), from: ll(x.from), to: ll(x.to), km: x.km, abroad: x.abroad, toHome: x.toHome, win: windowAt(x.t)};
   });
   const TRACKS: Track[] = history.tracks.map((x) => ({f: frameOfDay(x.t), pts: x.pts as LonLat[], abroad: x.abroad, win: windowAt(x.t)}));
-  const COUNTRIES = history.countries.map((c) => ({name: c.name, f: frameOfDay(c.t)}));
+  // The same tracks once they've settled into the map, with repeats of the same road merged
+  const TRAILS = mergeTrails(TRACKS, (t) => (t.win >= 0 ? WINDOWS[t.win].key : t.abroad ? 'abroad' : 'home'));
+  // On a single trip only the countries you went to count, not home
+  const COUNTRIES = history.countries.filter((c) => !trip || c.cc !== history.homeCC).map((c) => ({name: c.name, f: frameOfDay(c.t)}));
   // n = how many times this city has come up so far (1 on the first visit)
   const CITIES = (() => {
     const seen = new Map<string, number>();
@@ -267,6 +295,9 @@ const build = (history: History, hl: Highlights, period: Period) => {
         if (cur) {
           const p = Math.min(1, Math.max(0, (f - cur.f) / cur.fly));
           [tLon, tLat] = geoInterpolate(cur.from, cur.to)(ride ? p : 0.5 + 0.5 * p);
+          // Between flights on a single trip, go along to each city reached by ground
+          const here = trip && CITIES.filter((c) => c.f <= f && c.f > cur.f + cur.fly).pop();
+          if (here) [tLon, tLat] = here.ll;
           conf = 1;
         }
       }
@@ -311,6 +342,7 @@ const build = (history: History, hl: Highlights, period: Period) => {
   return {
     history,
     period,
+    trip,
     label: periodLabel(period),
     firstYear,
     lastYear,
@@ -324,6 +356,7 @@ const build = (history: History, hl: Highlights, period: Period) => {
     WINDOW_FRAMES,
     FLIGHTS,
     TRACKS,
+    TRAILS,
     COUNTRIES,
     CITIES,
     SPOT_VISITS: [] as {key: string; n: number; f: number}[],

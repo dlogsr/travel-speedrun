@@ -13,7 +13,8 @@ export type City = {t: number; name: string; cc: string; ll: LatLng; pop: number
 export type TripWindow = {start: number; end: number; days: number};
 export type RtwTrip = TripWindow & {title: string; subtitle: string};
 export type SpotlightCandidate = {cc: string; name: string; trips: TripWindow[]};
-export type TripAbroad = {start: string; end: string; days: number; countries: string[]; route: string[]; rtw: boolean};
+export type Range = {from: string; to: string}; // YYYY-MM-DD, inclusive
+export type TripAbroad = {title: string; start: string; end: string; days: number; countries: string[]; route: string[]; rtw: boolean};
 
 export type History = {
   startDay: string;
@@ -29,7 +30,8 @@ export type History = {
   tracks: Track[];
   rtw: RtwTrip[];
   spotlightCandidates: SpotlightCandidate[];
-  tripsAbroad: TripAbroad[];
+  tripsAbroad: TripAbroad[]; // the ones that overlap the period
+  allTrips: TripAbroad[]; // every trip in the data, whatever the period
   stats: {inferred: number; corrected: number; manual: number; excluded: number};
 };
 
@@ -85,20 +87,32 @@ export const manualToSegments = (manual: ManualFlight[], airports: Airports): Se
   return out;
 };
 
-export const extract = (timeline: Seg[], manual: Seg[], cityRows: CityRow[]): History => {
+/**
+ * Home, flights and trips are always worked out from everything, then cut to the range: a trip over New Year
+ * belongs to both years, and a month spent abroad doesn't change which country is home.
+ */
+export const extract = (timeline: Seg[], manual: Seg[], cityRows: CityRow[], range: Range | null = null): History => {
   const segs = [...timeline, ...manual];
   if (!segs.length) throw new Error('No travel found: add a Timeline file or some flights.');
 
+  const rangeStart = range ? Date.parse(range.from) : -Infinity;
+  const rangeEnd = range ? Date.parse(range.to) + 864e5 : Infinity;
   let t0 = Infinity;
   let tEnd = -Infinity;
   for (const s of segs) {
-    if (s.start < t0) t0 = s.start;
-    if (s.end > tEnd) tEnd = s.end;
+    if (s.end <= rangeStart || s.start >= rangeEnd) continue;
+    t0 = Math.min(t0, Math.max(s.start, rangeStart));
+    tEnd = Math.max(tEnd, Math.min(s.end, rangeEnd));
   }
+  if (t0 === Infinity) throw new Error('No travel in that date range.');
   const startDay = new Date(t0).toISOString().slice(0, 10);
   const T0 = Date.parse(startDay);
   const dayOf = (msT: number) => (msT - T0) / 864e5;
   const nDays = Math.ceil((tEnd - T0) / 864e5) + 1;
+  // The range in days since startDay; anything outside it has t < lo or t >= hi
+  const lo = dayOf(rangeStart);
+  const hi = dayOf(rangeEnd);
+  const inPeriod = (t: number) => t >= lo && t < hi;
   const yearOf = (msT: number) => new Date(msT).getUTCFullYear().toString();
 
   // ---- Towns: name stops and decide countries ----
@@ -185,26 +199,26 @@ export const extract = (timeline: Seg[], manual: Seg[], cityRows: CityRow[]): Hi
   // somewhere else within half an hour of landing, too far to have got there by ground, that's where it landed
   const fixStays = segs.filter((s) => s.visit && !s.manual).sort((a, b) => a.start - b.start);
   const pathPts = segs.flatMap((s) => s.path ?? []);
-  let corrected = 0;
+  const correctedAt: number[] = [];
   for (const f of flights) {
     if (!f.seg || f.seg.manual) continue;
-    let lo = 0;
-    let hi = fixStays.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (fixStays[mid].start < f.seg.end - 600e3) lo = mid + 1;
-      else hi = mid;
+    let i = 0;
+    let j = fixStays.length;
+    while (i < j) {
+      const mid = (i + j) >> 1;
+      if (fixStays[mid].start < f.seg.end - 600e3) i = mid + 1;
+      else j = mid;
     }
-    const after = fixStays[lo];
+    const after = fixStays[i];
     if (!after || after.start - f.seg.end > 1800e3 || haversineKm(after.visit!.ll, f.to) < 300) continue;
     // ...unless GPS actually put you at Google's airport (a right airport with a wrong landing time)
     if (pathPts.some((p) => p.t >= f.seg!.start && p.t <= after.start && haversineKm(p.ll, f.to!) < 100)) continue;
-    corrected++;
+    correctedAt.push(f.t);
     f.to = after.visit!.ll;
     Object.assign(f, {km: Math.round(haversineKm(f.from, f.to)), abroad: abroad(f.from) || abroad(f.to)});
   }
   const flightSegs = new Set(flights.map((f) => f.seg));
-  const excluded = segs.filter((s) => s.activity?.type === 'FLYING' && !flightSegs.has(s)).length;
+  const excluded = segs.filter((s) => s.activity?.type === 'FLYING' && !flightSegs.has(s) && inPeriod(dayOf(s.start))).length;
   const sameFlight = (a: Flight, b: Flight) => Math.abs(a.t - b.t) < 1 && haversineKm(a.from, b.from) < 150 && haversineKm(a.to, b.to) < 150;
   // Typed-in flights that Google also recorded: keep Google's (it has real times)
   flights = flights.filter((f) => f.source !== 'manual' || !flights.some((g) => g.source === 'timeline' && sameFlight(f, g)));
@@ -254,6 +268,7 @@ export const extract = (timeline: Seg[], manual: Seg[], cityRows: CityRow[]): Hi
     f.toHome = countryOf(f.to) === homeCC;
     delete f.seg;
   }
+  const periodFlights = flights.filter((f) => inPeriod(f.t));
 
   // ---- Ground tracks ----
   const tracks: Track[] = [];
@@ -272,7 +287,7 @@ export const extract = (timeline: Seg[], manual: Seg[], cityRows: CityRow[]): Hi
     }
   }
   const groundTracks = tracks
-    .filter((t) => t.pts.length > 1)
+    .filter((t) => t.pts.length > 1 && inPeriod(t.t))
     .map((t) => {
       const [lon, lat] = t.pts[Math.floor(t.pts.length / 2)];
       return {...t, abroad: abroad([lat, lon])};
@@ -281,19 +296,23 @@ export const extract = (timeline: Seg[], manual: Seg[], cityRows: CityRow[]): Hi
 
   // ---- Distance per day: ground travel + each flight's great-circle km ----
   const kmByDay = new Array(nDays).fill(0);
-  for (const f of flights) kmByDay[Math.floor(f.t)] += f.km;
+  for (const f of periodFlights) kmByDay[Math.floor(f.t)] += f.km;
   for (const s of segs) {
-    if (!s.activity?.meters || s.activity.type === 'FLYING') continue;
+    if (!s.activity?.meters || s.activity.type === 'FLYING' || !inPeriod(dayOf(s.start))) continue;
     const d = Math.floor(dayOf(s.start));
     if (d >= 0 && d < nDays) kmByDay[d] += s.activity.meters / 1000;
   }
 
   // ---- Countries: first real stop (30+ min on the ground, not mid-flight, or a landing) ----
   const inAir = (t: number) => flights.some((f) => t > f.t + 0.01 && t < f.t + f.dur - 0.01);
-  const groundStops = [
-    ...visits.filter((v) => (v.end - v.start) / 36e5 >= 0.5 && !inAir(dayOf(v.start))).map((v) => ({t: dayOf(v.start), ll: v.visit!.ll})),
-    ...flights.map((f) => ({t: f.t + f.dur, ll: f.to})),
-  ].sort((a, b) => a.t - b.t);
+  // Stays of at least this long that overlap the period; one already under way when it starts counts from its first day
+  const staysOf = (hours: number) =>
+    visits
+      .filter((v) => (v.end - v.start) / 36e5 >= hours && dayOf(v.end) > lo && dayOf(v.start) < hi && !inAir(dayOf(v.start)))
+      .map((v) => ({t: Math.max(dayOf(v.start), lo), ll: v.visit!.ll}));
+  // Landings in the period, or from a flight that took off in it
+  const landings = flights.filter((f) => inPeriod(f.t) || inPeriod(f.t + f.dur)).map((f) => ({t: f.t + f.dur, ll: f.to}));
+  const groundStops = [...staysOf(0.5), ...landings].sort((a, b) => a.t - b.t);
   const firstSeen = new Map<string, number>();
   for (const {t, ll} of groundStops) {
     const cc = countryOf(ll);
@@ -303,17 +322,17 @@ export const extract = (timeline: Seg[], manual: Seg[], cityRows: CityRow[]): Hi
 
   // ---- Travel days (pace the video: these play slower) ----
   const travel = new Array(nDays).fill(0);
-  for (const f of flights) travel[Math.min(nDays - 1, Math.max(0, Math.floor(f.t)))] = 1;
+  for (const f of periodFlights) travel[Math.min(nDays - 1, Math.max(0, Math.floor(f.t)))] = 1;
   for (const v of visits) {
     const d = Math.floor(dayOf(v.start));
     if (d >= 0 && d < nDays && haversineKm(homeAt(d), v.visit!.ll) > 150) travel[d] = 1;
   }
 
   // ---- City stops ----
-  const stays = visits.filter((v) => (v.end - v.start) / 36e5 >= 2 && !inAir(dayOf(v.start))).map((v) => ({t: dayOf(v.start), ll: v.visit!.ll}));
+  const stays = staysOf(2);
   const arrivals = [
     ...stays,
-    ...flights.map((f) => ({t: f.t + f.dur, ll: f.to})).filter((a) => !stays.some((v) => v.t >= a.t - 0.05 && v.t - a.t < 0.5 && haversineKm(v.ll, a.ll) < 100)),
+    ...landings.filter((a) => !stays.some((v) => v.t >= a.t - 0.05 && v.t - a.t < 0.5 && haversineKm(v.ll, a.ll) < 100)),
   ].sort((a, b) => a.t - b.t);
   const lastShown = new Map<string, number>();
   const cities: City[] = [];
@@ -352,8 +371,9 @@ export const extract = (timeline: Seg[], manual: Seg[], cityRows: CityRow[]): Hi
       }
     }
   }
+  const periodTrips = trips.filter((tr) => tr.end > lo && tr.start < hi);
   const abroadDays = new Set<number>();
-  for (const tr of trips) for (let d = Math.floor(tr.start); d <= Math.floor(tr.end); d++) abroadDays.add(d);
+  for (const tr of periodTrips) for (let d = Math.floor(tr.start); d <= Math.floor(tr.end); d++) if (inPeriod(d)) abroadDays.add(d);
 
   // Round the world: the route keeps going one way until it has covered nearly all longitudes
   const rtwCandidates = trips.filter((tr) => {
@@ -367,7 +387,8 @@ export const extract = (timeline: Seg[], manual: Seg[], cityRows: CityRow[]): Hi
   });
   const short = (cc: string) => (cc === 'US' ? 'USA' : cc === 'GB' ? 'UK' : nameOfCountry(cc));
   const titles = ['Around the world', 'Around the world, again', 'Around the world, a third time'];
-  const rtw: RtwTrip[] = rtwCandidates.map((tr, i) => {
+  // Only highlighted when the whole loop is in the period: half of one isn't a trip around the world
+  const rtw: RtwTrip[] = rtwCandidates.filter((tr) => tr.start >= lo && tr.end < hi).map((tr, i) => {
     const seq: string[] = [];
     for (const ll of [tr.legs[0].from, ...tr.legs.map((f) => f.to)]) {
       const cc = countryOf(ll);
@@ -395,7 +416,7 @@ export const extract = (timeline: Seg[], manual: Seg[], cityRows: CityRow[]): Hi
       byCC.set(cc, list);
     }
     for (const [cc, list] of byCC) {
-      const real = list.filter((x) => x.hours >= 12).map((x) => ({start: round(x.start - 0.75), end: round(x.end + 0.75), days: Math.max(1, Math.round(x.end - x.start))}));
+      const real = list.filter((x) => x.hours >= 12 && x.end > lo && x.start < hi).map((x) => ({start: round(x.start - 0.75), end: round(x.end + 0.75), days: Math.max(1, Math.round(x.end - x.start))}));
       if (real.length >= 2) tripsByCountry.set(cc, real);
     }
   }
@@ -405,6 +426,20 @@ export const extract = (timeline: Seg[], manual: Seg[], cityRows: CityRow[]): Hi
     .map(([cc, list]) => ({cc, name: nameOfCountry(cc), trips: list}));
 
   const iso = (t: number) => new Date(T0 + t * 864e5).toISOString().slice(0, 10);
+  const describe = (tr: Trip): TripAbroad => {
+    const cc = new Set(tr.legs.flatMap((f) => [countryOf(f.from), countryOf(f.to)]).filter((c): c is string => !!c && c !== homeCC));
+    const names = [...cc].map(short);
+    return {
+      // "Japan", "UK, India & Japan", or "Italy, France + 4 more"
+      title: names.length > 3 ? `${names.slice(0, 2).join(', ')} + ${names.length - 2} more` : names.join(', ').replace(/, ([^,]*)$/, ' & $1'),
+      start: iso(tr.start),
+      end: iso(tr.end),
+      days: Math.floor(tr.end) - Math.floor(tr.start) + 1,
+      countries: [...cc].map(nameOfCountry),
+      route: [tr.legs[0].from, ...tr.legs.map((f) => f.to)].map((ll) => snapCity(ll)?.name ?? '?'),
+      rtw: rtwCandidates.includes(tr),
+    };
+  };
   return {
     startDay,
     nDays,
@@ -412,32 +447,28 @@ export const extract = (timeline: Seg[], manual: Seg[], cityRows: CityRow[]): Hi
     homes: Object.fromEntries([...homeByYear].map(([y, {ll}]) => [y, ll])),
     totals: {
       km: kmByDay.reduce((a, b) => a + Math.round(b), 0),
-      flights: flights.length,
-      flightKm: flights.reduce((a, f) => a + f.km, 0),
+      flights: periodFlights.length,
+      flightKm: periodFlights.reduce((a, f) => a + f.km, 0),
       countries: countries.length,
       travelDays: travel.reduce((a, b) => a + b, 0),
-      tripsAbroad: trips.length,
+      tripsAbroad: periodTrips.length,
       daysAbroad: abroadDays.size,
     },
     travel,
     kmByDay: kmByDay.map(Math.round),
     countries,
     cities,
-    flights,
+    flights: periodFlights,
     tracks: groundTracks,
     rtw,
     spotlightCandidates,
-    tripsAbroad: trips.map((tr) => {
-      const cc = new Set(tr.legs.flatMap((f) => [countryOf(f.from), countryOf(f.to)]).filter((c): c is string => !!c && c !== homeCC));
-      return {
-        start: iso(tr.start),
-        end: iso(tr.end),
-        days: Math.floor(tr.end) - Math.floor(tr.start) + 1,
-        countries: [...cc].map(nameOfCountry),
-        route: [tr.legs[0].from, ...tr.legs.map((f) => f.to)].map((ll) => snapCity(ll)?.name ?? '?'),
-        rtw: rtwCandidates.includes(tr),
-      };
-    }),
-    stats: {inferred: keptInferred.length, corrected, manual: flights.filter((f) => f.source === 'manual').length, excluded},
+    tripsAbroad: periodTrips.map(describe),
+    allTrips: trips.map(describe),
+    stats: {
+      inferred: keptInferred.filter((f) => inPeriod(f.t)).length,
+      corrected: correctedAt.filter(inPeriod).length,
+      manual: periodFlights.filter((f) => f.source === 'manual').length,
+      excluded,
+    },
   };
 };

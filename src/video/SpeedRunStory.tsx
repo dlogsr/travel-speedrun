@@ -7,6 +7,7 @@ import {AbsoluteFill, Easing, interpolate, Sequence, useCurrentFrame} from 'remo
 import landTopo from 'world-atlas/land-50m.json';
 import countriesTopo from 'world-atlas/countries-50m.json';
 import {lonDelta} from './camera';
+import {LIGHT_MAX_SCALE, lightLines, lightPolygons} from './detail';
 import type {History} from '../core/extract';
 import {FadeOut, TextBlock} from './components';
 import {CityDots, clamp, EARTH_KM, Hud, Popups, ShowCountsContext, Tracks} from './SpeedRun';
@@ -23,6 +24,8 @@ const land = (() => {
   return {type: 'MultiPolygon', coordinates: polygons} as any;
 })();
 const borders = mesh(countriesTopo as unknown as Topology, (countriesTopo as any).objects.countries, (a, b) => a !== b);
+const lightLand = lightPolygons(land);
+const lightBorders = lightLines(borders as any);
 const graticule = geoGraticule10();
 
 // ---- Globe → flat map ----
@@ -63,6 +66,15 @@ flat.translate([FLAT_TX, FLAT_TY]);
 // Horizontal offset of that longitude from the map center, per unit of scale
 const START_DX = (WIDTH / 2 - (FLAT_TX + PAN_FROM)) / FLAT_SCALE;
 const PAN_FRAMES = 130;
+// How far the pan goes (0–1): all the way across, or, for a single trip that fits in the frame, until it's centered
+const TRIP_MARGIN = 120;
+const panEnd = ({trip, FLIGHTS}: Timing) => {
+  if (!trip || !FLIGHTS.length) return 1;
+  const xs = FLIGHTS.flatMap((x) => [flat(x.from)![0], flat(x.to)![0]]);
+  const [x0, x1] = [Math.min(...xs), Math.max(...xs)];
+  if (x1 - x0 > WIDTH - 2 * TRIP_MARGIN) return 1;
+  return Math.min(1, Math.max(0, (WIDTH / 2 - (x0 + x1) / 2 - PAN_FROM) / (PAN_TO - PAN_FROM)));
+};
 // The ending's timeline hangs off where the run ends, which depends on the variant
 const storyTimes = (sweepEnd: number) => {
   const morphStart = sweepEnd;
@@ -117,12 +129,13 @@ const Layer: React.FC<{
 }) => {
   if (opacity <= 0) return null;
   const path = geoPath(projection);
+  const light = projection.scale() <= LIGHT_MAX_SCALE;
   return (
     <g opacity={opacity}>
       <path d={path({type: 'Sphere'}) ?? ''} fill="url(#ocean)" />
       {showGraticule && <path d={path(graticule) ?? ''} fill="none" stroke={COLORS.graticule} strokeWidth={1} />}
-      <path d={path(land) ?? ''} fill={COLORS.land} stroke={COLORS.coast} strokeWidth={1} />
-      <path d={path(borders) ?? ''} fill="none" stroke={COLORS.border} strokeWidth={0.8} />
+      <path d={path(light ? lightLand : land) ?? ''} fill={COLORS.land} stroke={COLORS.coast} strokeWidth={1} />
+      <path d={path(light ? lightBorders : borders) ?? ''} fill="none" stroke={COLORS.border} strokeWidth={0.8} />
       <Tracks frame={frame} path={path} />
       <CityDots frame={frame} path={path} multi={cities} />
       {labels && (
@@ -135,12 +148,13 @@ const Layer: React.FC<{
 };
 
 const MorphMap: React.FC<{frame: number; cities: boolean; mapNames: boolean}> = ({frame, cities, mapNames}) => {
-  const {speedRunCamera, sweepEnd} = useTiming();
+  const timing = useTiming();
+  const {speedRunCamera, sweepEnd} = timing;
   const {morphStart, panStart} = storyTimes(sweepEnd);
   const u = ease(interpolate(frame, [morphStart + TURN_FRAMES, morphStart + MORPH_FRAMES], [0, 1], clamp));
   // The flat map takes over quickly so its rotation/zoom carries the motion
   const fade = interpolate(u, [0, 0.35], [0, 1], clamp);
-  const pan = ease(interpolate(frame, [panStart, panStart + PAN_FRAMES], [0, 1], clamp));
+  const pan = panEnd(timing) * ease(interpolate(frame, [panStart, panStart + PAN_FRAMES], [0, 1], clamp));
   return (
     <svg width={WIDTH} height={HEIGHT} style={{position: 'absolute', inset: 0}}>
       <defs>
@@ -163,7 +177,7 @@ const MorphMap: React.FC<{frame: number; cities: boolean; mapNames: boolean}> = 
 };
 
 const Outro: React.FC = () => {
-  const {history, label} = useTiming();
+  const {history, label, trip} = useTiming();
   const t = history.totals;
   const laps = (t.km / EARTH_KM).toFixed(1);
   return (
@@ -173,10 +187,10 @@ const Outro: React.FC = () => {
         style={{background: `linear-gradient(180deg, ${COLORS.bg}ee 0%, ${COLORS.bg}cc ${SAFE.top + 260}px, transparent ${SAFE.top + 420}px)`}}
       />
       <TextBlock
-        kicker={`${label} · ${t.countries} ${t.countries === 1 ? 'COUNTRY' : 'COUNTRIES'}`}
+        kicker={trip ? `${trip.title.toUpperCase()} · ${label}` : `${label} · ${t.countries} ${t.countries === 1 ? 'COUNTRY' : 'COUNTRIES'}`}
         title={`${fmt(miles(t.km))} miles.`}
         titleSize={110}
-        caption={`${fmt(t.flights)} ${t.flights === 1 ? 'flight' : 'flights'}, ${laps}× around the Earth.`}
+        caption={`${trip ? `${trip.days} days, ` : ''}${fmt(t.flights)} ${t.flights === 1 ? 'flight' : 'flights'}, ${laps}× around the Earth.`}
       />
     </AbsoluteFill>
   );
@@ -202,8 +216,9 @@ const StoryBody: React.FC = () => {
   const years = timing.lastYear - timing.firstYear + 1;
   const seconds = Math.round(duration / SR.fps / 5) * 5;
   // "16 years in 45 seconds" for long spans; "2026 in 30 seconds" or "MAR – AUG 2026 in 25 seconds" for short ones
-  const span = years >= 3 ? `${years} years` : timing.label;
-  const kicker = years >= 3 ? 'EVERY TRIP, EVER' : 'EVERY TRIP';
+  // and "Japan in 20 seconds" for one trip
+  const span = timing.trip ? timing.trip.title : years >= 3 ? `${years} years` : timing.label;
+  const kicker = timing.trip ? timing.label : years >= 3 ? 'EVERY TRIP, EVER' : 'EVERY TRIP';
   return (
     <AbsoluteFill style={{background: `radial-gradient(circle at 50% 45%, #16203d 0%, ${COLORS.bg} 70%)`, fontFamily: FONTS.sans}}>
       <AbsoluteFill style={{opacity: interpolate(frame, [morphStart, morphStart + 40], [1, 0.45], clamp)}}>

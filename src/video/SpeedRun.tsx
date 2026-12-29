@@ -41,12 +41,12 @@ const groupStyle = (g: string, palette: Palette) =>
       : {...HIGHLIGHT, group: g, color: g === 'rtw' ? GOLD : SPOT_COLOR};
 
 export const Tracks: React.FC<{frame: number; path: any}> = ({frame, path}) => {
-  const {TRACKS, FLIGHTS, WINDOW_FRAMES, sweepEnd} = useTiming();
+  const {TRACKS, TRAILS, FLIGHTS, WINDOW_FRAMES, sweepEnd} = useTiming();
   const palette = useContext(PaletteContext);
   const styleOf_ = (x: {abroad: boolean; win: number}) => styleOf(x, WINDOW_FRAMES, palette);
   // Trails brighten once the run is over and the whole map is on show
   const lit = interpolate(frame, [sweepEnd, sweepEnd + 30], [0, 1], clamp);
-  const oldGround = TRACKS.filter((t) => t.f < frame - GLOW_FRAMES);
+  const oldGround = TRAILS.filter((t) => t.f < frame - GLOW_FRAMES);
   const freshGround = TRACKS.filter((t) => t.f >= frame - GLOW_FRAMES && t.f <= frame);
   const oldAir = FLIGHTS.filter((x) => x.f + x.fly < frame - GLOW_FRAMES);
   const freshAir = FLIGHTS.filter((x) => x.f <= frame && x.f + x.fly >= frame - GLOW_FRAMES).sort(
@@ -424,7 +424,7 @@ export const Hud: React.FC<{
 }> = ({frame, cityFlash = false, holdStats = false, uniform = false, flags = false, countryToast = true}) => {
   const timing = useTiming();
   const showCounts = useContext(ShowCountsContext);
-  const {COUNTRIES, FLIGHTS, WINDOW_FRAMES, dateAtFrame, dayAtFrame, kmUpToFrame, sweepEnd} = timing;
+  const {COUNTRIES, FLIGHTS, WINDOW_FRAMES, dateAtFrame, dayAtFrame, kmUpToFrame, sweepEnd, trip} = timing;
   const date = dateAtFrame(frame);
   const opacity = interpolate(frame, [SR.sweepStart + 15, SR.sweepStart + 30, sweepEnd, sweepEnd + 15], [0, 1, 1, 0], clamp);
   const statsOpacity = holdStats ? interpolate(frame, [SR.sweepStart + 15, SR.sweepStart + 30], [0, 1], clamp) : opacity;
@@ -450,10 +450,14 @@ export const Hud: React.FC<{
     <AbsoluteFill style={{color: COLORS.text, fontFamily: FONTS.sans}}>
       <div style={{position: 'absolute', top: SAFE.top, left: 72, right: 72, textShadow: shadow, opacity}}>
         <div style={{color: COLORS.accent, fontWeight: 700, fontSize: 36, letterSpacing: 8}}>
-          {timing.singleYear ? date.getUTCFullYear() : MONTHS[date.getUTCMonth()]}
+          {trip ? `${MONTHS[date.getUTCMonth()]} ${date.getUTCFullYear()}` : timing.singleYear ? date.getUTCFullYear() : MONTHS[date.getUTCMonth()]}
         </div>
         <div style={{fontWeight: 900, fontSize: timing.singleYear ? 150 : 200, lineHeight: 0.95, letterSpacing: -6, fontVariantNumeric: 'tabular-nums'}}>
-          {timing.singleYear ? MONTH_NAMES[date.getUTCMonth()] : date.getUTCFullYear()}
+          {trip
+            ? `Day ${Math.min(trip.days, Math.floor(dayAtFrame(frame)) + 1)}`
+            : timing.singleYear
+              ? MONTH_NAMES[date.getUTCMonth()]
+              : date.getUTCFullYear()}
         </div>
         {feature && (
           <div style={{marginTop: 14, opacity: banner, transform: `translateY(${(1 - banner) * 30}px)`}}>
@@ -513,8 +517,8 @@ export const Hud: React.FC<{
       >
         <Stat value={fmt(miles(kmUpToFrame(frame)))} label="MILES" bold={bold} />
         <Stat value={fmt(miles(flightKmAt(frame, FLIGHTS)))} label="FLIGHT MILES" bold={bold} />
-        <Stat value={fmt(flights)} label="FLIGHTS" bold={bold} />
-        <Stat value={String(seen.length)} label="COUNTRIES" bold={bold} />
+        <Stat value={fmt(flights)} label={flights === 1 ? 'FLIGHT' : 'FLIGHTS'} bold={bold} />
+        <Stat value={String(seen.length)} label={seen.length === 1 ? 'COUNTRY' : 'COUNTRIES'} bold={bold} />
       </div>
     </AbsoluteFill>
   );

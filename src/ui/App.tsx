@@ -1,8 +1,8 @@
 import {Player} from '@remotion/player';
 import {canRenderMediaOnWeb, renderMediaOnWeb} from '@remotion/web-renderer';
 import {useEffect, useMemo, useRef, useState} from 'react';
-import type {Airports, History, ManualFlight} from '../core/extract';
-import type {Range, WorkerRequest, WorkerResponse} from '../core/worker';
+import type {Airports, History, ManualFlight, Range, TripAbroad} from '../core/extract';
+import type {WorkerRequest, WorkerResponse} from '../core/worker';
 import {FPS, HEIGHT, WIDTH, fmt, miles} from '../video/constants';
 import {makeTiming, periodLabel, type Highlights, type Period} from '../video/speedrunTiming';
 import {TravelStory, storyDuration, type TravelStoryProps} from '../video/SpeedRunStory';
@@ -20,14 +20,24 @@ const parsePasted = (text: string): ManualFlight[] =>
     .filter((p) => p.length >= 3 && /^\d{4}-\d{2}-\d{2}$/.test(p[0]))
     .map(([date, from, to, time]) => ({date, from: from.toUpperCase(), to: to.toUpperCase(), time: time ?? ''}));
 
-// Period picker: 'all', a year like '2026', or 'custom' (month to month)
+// Period picker: 'all', a year like '2026', 'custom' (month to month), or one trip abroad ('trip:2019-12-23:2020-01-03')
 type Choice = string;
+const tripChoice = (r: {start: string; end: string}): Choice => `trip:${r.start}:${r.end}`;
+// "Tokyo → Sapporo": the stops between leaving home and landing back
+const stopsOf = (tr: TripAbroad) => {
+  const stops = tr.route.slice(1, -1).filter((c, i, all) => c !== '?' && c !== all[i - 1]);
+  return stops.length > 5 ? `${stops.slice(0, 4).join(' → ')} → …` : stops.join(' → ');
+};
 const lastOfMonth = (ym: string) => {
   const [y, m] = ym.split('-').map(Number);
   return `${ym}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0')}`;
 };
 const toRange = (choice: Choice, custom: {from: string; to: string}): Range | null => {
   if (/^\d{4}$/.test(choice)) return {from: `${choice}-01-01`, to: `${choice}-12-31`};
+  if (choice.startsWith('trip:')) {
+    const [, from, to] = choice.split(':');
+    return {from, to};
+  }
   if (choice === 'custom' && custom.from && custom.to && custom.from <= custom.to) return {from: `${custom.from}-01`, to: lastOfMonth(custom.to)};
   return null;
 };
@@ -45,6 +55,8 @@ export const App: React.FC = () => {
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [history, setHistory] = useState<History | null>(null);
+  const [trips, setTrips] = useState<TripAbroad[]>([]); // every trip abroad in the data, for the picker
+  const [built, setBuilt] = useState<Range | null>(null); // the range `history` covers
   const [rtwOn, setRtwOn] = useState<boolean[]>([]);
   const [spotCC, setSpotCC] = useState<string>('');
   const [counts, setCounts] = useState(true);
@@ -105,6 +117,8 @@ export const App: React.FC = () => {
         }
         else {
           setHistory(m.history);
+          setTrips(m.history.allTrips);
+          setBuilt(m.range);
           setRtwOn(m.history.rtw.map(() => true));
           setSpotCC(m.history.spotlightCandidates[0]?.cc ?? '');
         }
@@ -126,11 +140,13 @@ export const App: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded]);
 
+  const trip = (built && choice === tripChoice({start: built.from, end: built.to}) && trips.find((tr) => tripChoice(tr) === choice)) || null;
   const highlights: Highlights | null = useMemo(() => {
     if (!history) return null;
+    if (trip) return {rtw: [], spotlight: null, trip: {title: trip.title, subtitle: stopsOf(trip), days: trip.days}};
     const spot = history.spotlightCandidates.find((c) => c.cc === spotCC);
-    return {rtw: history.rtw.filter((_, i) => rtwOn[i]), spotlight: spot ? {name: spot.name, trips: spot.trips} : null};
-  }, [history, rtwOn, spotCC]);
+    return {rtw: history.rtw.filter((_, i) => rtwOn[i]), spotlight: spot ? {name: spot.name, trips: spot.trips} : null, trip: null};
+  }, [history, rtwOn, spotCC, trip]);
   // The period the video covers: the picked range, trimmed to the dates there's data for
   const period: Period | null = useMemo(() => {
     if (!history) return null;
@@ -199,7 +215,9 @@ export const App: React.FC = () => {
       });
   }, [history]);
   const allTime = !range;
-  const fileName = `travel-${allTime ? 'speedrun' : label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}.mp4`;
+  const labelCase = label.toLowerCase().replace(/\b[a-z]{3}\b/g, (m) => m[0].toUpperCase() + m.slice(1)); // "Dec 2019 – Jan 2020"
+  const slug = (trip ? `${trip.title} ${label}` : label).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  const fileName = `travel-${allTime ? 'speedrun' : slug}.mp4`;
 
   const line = (label: string, value: string) => (
     <div className="ledger-line" key={label}>
@@ -223,7 +241,7 @@ export const App: React.FC = () => {
           </div>
           <div>
             <h1>
-              {history && !allTime ? <>Every trip of {label.toLowerCase().replace(/\b[a-z]{3}\b/g, (m) => m[0].toUpperCase() + m.slice(1))}</> : <>Every trip you&rsquo;ve ever taken</>}
+              {trip ? <>{trip.title}, {labelCase}</> : history && !allTime ? <>Every trip of {labelCase}</> : <>Every trip you&rsquo;ve ever taken</>}
               <span className="cursor">_</span>
             </h1>
             <p className="tagline">
@@ -329,6 +347,15 @@ export const App: React.FC = () => {
                         </option>
                       ))}
                       <option value="custom">custom…</option>
+                      {trips.length > 0 && (
+                        <optgroup label="one trip">
+                          {[...trips].reverse().map((tr) => (
+                            <option key={tr.start} value={tripChoice(tr)}>
+                              {tr.title}, {periodLabel({from: tr.start, to: tr.end}).toLowerCase()} ({tr.days} {tr.days === 1 ? 'day' : 'days'})
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
                     </select>
                   </label>
                   {choice === 'custom' && (
@@ -338,7 +365,7 @@ export const App: React.FC = () => {
                       <input type="month" aria-label="To" value={custom.to} min={fullSpan.from.slice(0, 7)} max={fullSpan.to.slice(0, 7)} onChange={(e) => setCustom({...custom, to: e.target.value})} />
                     </div>
                   )}
-                  <p className="note">The video, its counters and the stamps all cover just this period.</p>
+                  <p className="note">{trip ? 'The video rides along on just this trip, flight by flight.' : 'The video, its counters and the stamps all cover just this period.'}</p>
                 </div>
               )}
               {error && <p className="error">× {error}</p>}
@@ -361,12 +388,12 @@ export const App: React.FC = () => {
                 </p>
                 <h3>Highlights</h3>
                 <div className="checks">
-                  {history.rtw.map((r, i) => (
+                  {!trip && history.rtw.map((r, i) => (
                     <button key={i} className={`check gold ${rtwOn[i] ? 'on' : ''}`} onClick={() => setRtwOn(rtwOn.map((v, j) => (j === i ? !v : v)))}>
                       <span>[{rtwOn[i] ? 'x' : ' '}]</span> {r.title} — {r.subtitle}, {r.days} days
                     </button>
                   ))}
-                  {history.spotlightCandidates.slice(0, 3).map((c) => (
+                  {!trip && history.spotlightCandidates.slice(0, 3).map((c) => (
                     <button key={c.cc} className={`check red ${spotCC === c.cc ? 'on' : ''}`} onClick={() => setSpotCC(spotCC === c.cc ? '' : c.cc)}>
                       <span>[{spotCC === c.cc ? 'x' : ' '}]</span> spotlight {c.name}, every trip in red ({c.trips.length})
                     </button>
