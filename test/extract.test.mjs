@@ -66,6 +66,18 @@ test('a period with no data says so', () => {
   assert.throws(() => run('2015-01-01', '2015-12-31'), /No travel in that date range/);
 });
 
+test('a flight you take out is gone from everything but the list', () => {
+  const all = run();
+  const toLondon = all.flightLog.find((f) => f.to === 'London');
+  const h = extract(TRAVELER, [], cities, null, [toLondon.id]);
+  assert.equal(h.totals.flights, all.totals.flights - 1);
+  assert.equal(h.totals.flightKm, all.totals.flightKm - toLondon.km);
+  assert.deepEqual(h.tripsAbroad.map((t) => t.title), ['Japan']);
+  assert.deepEqual(h.flightLog.filter((f) => f.removed).map((f) => f.id), [toLondon.id]);
+  // Same id when a single period is picked
+  assert.ok(run('2020-03-01', '2020-03-31').flightLog.some((f) => f.id === toLondon.id));
+});
+
 // ---- Your own record, if it's here. Location history is never committed, so this skips everywhere else. ----
 const DIR = process.env.RECORD_DIR ?? path.resolve(import.meta.dirname, '../..');
 const RECORD = ['Timeline (9).json', 'pre-timeline.json', 'my-flight-record.json'].map((f) => path.join(DIR, f));
@@ -90,15 +102,19 @@ test('reproduces the hand-checked flight record', {skip: RECORD.every((f) => fs.
   assert.equal(left.length, 0);
 
   // Every year on its own agrees with the whole
+  assert.equal(new Set(all.flightLog.map((f) => f.id)).size, all.flightLog.length, 'every flight has its own id');
   let flights = 0;
   let daysAbroad = 0;
+  const ids = [];
   for (let y = 2007; y <= 2026; y++) {
     const h = extract(segs, manual, cities, {from: `${y}-01-01`, to: `${y}-12-31`});
     assert.equal(h.homeCC, 'US', `home in ${y}`);
     assert.deepEqual(h.tripsAbroad, all.tripsAbroad.filter((t) => t.start.slice(0, 4) <= `${y}` && t.end.slice(0, 4) >= `${y}`), `trips in ${y}`);
     flights += h.totals.flights;
+    ids.push(...h.flightLog.map((f) => f.id));
     daysAbroad += h.totals.daysAbroad;
   }
   assert.equal(flights, all.totals.flights);
+  assert.deepEqual(ids, all.flightLog.map((f) => f.id));
   assert.equal(daysAbroad, all.totals.daysAbroad);
 });

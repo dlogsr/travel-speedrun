@@ -16,6 +16,9 @@ export type SpotlightCandidate = {cc: string; name: string; trips: TripWindow[]}
 export type Range = {from: string; to: string}; // YYYY-MM-DD, inclusive
 export type TripAbroad = {title: string; start: string; end: string; days: number; countries: string[]; route: string[]; rtw: boolean};
 
+/** One line of the flight list the user can check. id stays the same whatever the period; date is local, roughly */
+export type LoggedFlight = {id: string; date: string; from: string; to: string; km: number; source: Flight['source']; removed: boolean};
+
 export type History = {
   startDay: string;
   nDays: number;
@@ -32,6 +35,7 @@ export type History = {
   spotlightCandidates: SpotlightCandidate[];
   tripsAbroad: TripAbroad[]; // the ones that overlap the period
   allTrips: TripAbroad[]; // every trip in the data, whatever the period
+  flightLog: LoggedFlight[]; // the period's flights, plus any the user took out
   stats: {inferred: number; corrected: number; manual: number; excluded: number};
 };
 
@@ -90,8 +94,9 @@ export const manualToSegments = (manual: ManualFlight[], airports: Airports): Se
 /**
  * Home, flights and trips are always worked out from everything, then cut to the range: a trip over New Year
  * belongs to both years, and a month spent abroad doesn't change which country is home.
+ * removed: ids of flights the user says never happened; trips, countries and miles are worked out without them.
  */
-export const extract = (timeline: Seg[], manual: Seg[], cityRows: CityRow[], range: Range | null = null): History => {
+export const extract = (timeline: Seg[], manual: Seg[], cityRows: CityRow[], range: Range | null = null, removed: string[] = []): History => {
   const segs = [...timeline, ...manual];
   if (!segs.length) throw new Error('No travel found: add a Timeline file or some flights.');
 
@@ -268,6 +273,12 @@ export const extract = (timeline: Seg[], manual: Seg[], cityRows: CityRow[], ran
     f.toHome = countryOf(f.to) === homeCC;
     delete f.seg;
   }
+  // ---- Flights the user took out: still listed, so they can be put back, but gone from everything below ----
+  const place = (ll: LatLng) => ll.map((x) => x.toFixed(1)).join(',');
+  const idOf = (f: Flight) => `${new Date(T0 + f.t * 864e5).toISOString().slice(0, 16)}|${place(f.from)}|${place(f.to)}`;
+  const out = new Set(removed);
+  const logged = flights.filter((f) => inPeriod(f.t));
+  flights = flights.filter((f) => !out.has(idOf(f)));
   const periodFlights = flights.filter((f) => inPeriod(f.t));
 
   // ---- Ground tracks ----
@@ -464,8 +475,17 @@ export const extract = (timeline: Seg[], manual: Seg[], cityRows: CityRow[], ran
     spotlightCandidates,
     tripsAbroad: periodTrips.map(describe),
     allTrips: trips.map(describe),
+    flightLog: logged.map((f) => ({
+      id: idOf(f),
+      date: iso(f.t + Math.round(f.from[1] / 15) / 24),
+      from: snapCity(f.from)?.name ?? '?',
+      to: snapCity(f.to)?.name ?? '?',
+      km: f.km,
+      source: f.source,
+      removed: out.has(idOf(f)),
+    })),
     stats: {
-      inferred: keptInferred.filter((f) => inPeriod(f.t)).length,
+      inferred: periodFlights.filter((f) => f.source === 'inferred').length,
       corrected: correctedAt.filter(inPeriod).length,
       manual: periodFlights.filter((f) => f.source === 'manual').length,
       excluded,

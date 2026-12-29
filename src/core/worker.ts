@@ -5,7 +5,7 @@ import {normalizeTimeline, type Seg} from './normalize';
 
 export type WorkerRequest =
   | {type: 'load'; files: File[]; base: string}
-  | {type: 'extract'; manual: ManualFlight[]; range: Range | null};
+  | {type: 'extract'; manual: ManualFlight[]; range: Range | null; removed: string[]};
 export type WorkerResponse =
   | {type: 'progress'; message: string}
   | {type: 'loaded'; span: Range | null} // dates the Timeline covers (null with no Timeline)
@@ -53,7 +53,7 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
     }
     post({type: 'progress', message: 'Finding flights, trips and cities…'});
     const {cities, airports} = await loadData();
-    post({type: 'done', history: extract(timeline, manualToSegments(req.manual, airports), cities, req.range), range: req.range});
+    post({type: 'done', history: extract(timeline, manualToSegments(req.manual, airports), cities, req.range, req.removed), range: req.range});
   } catch (err) {
     post({type: 'error', message: err instanceof Error ? err.message : String(err)});
   }

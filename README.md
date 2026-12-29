@@ -2,7 +2,8 @@
 
 Turn a Google Maps Timeline export (and/or flights you type in) into a 9:16 globe video of every trip: flights
 drawn as they happen, cities labeled as you arrive, round-the-world trips and your most-visited country highlighted. Make it for all time, one year, a range of months, or a
-single trip abroad, where the camera rides along on every flight.
+single trip abroad, where the camera rides along on every flight. Uncheck any flight that never happened and everything is
+worked out again without it.
 
 Everything runs in the browser — the Timeline file is parsed in a Web Worker, the preview is a Remotion Player, and the
 MP4 is encoded with WebCodecs (`@remotion/web-renderer`). Nothing is uploaded anywhere. MP4 export needs a desktop

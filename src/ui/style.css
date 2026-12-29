@@ -44,7 +44,7 @@ h1 { font-family: var(--keys); font-weight: 400; font-size: clamp(40px, 5.6vw, 6
 .tagline { font-size: 18px; line-height: 1.6; color: #cfc6b2; max-width: 520px; margin: 0; }
 
 /* ---- Body: the form, with the margin column ---- */
-.body { display: grid; grid-template-columns: 1fr 300px; gap: 56px; padding-top: 30px; align-items: start; }
+.body { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 56px; padding-top: 30px; align-items: start; }
 .form { list-style: none; margin: 0; padding: 0; counter-reset: step; }
 .form > li { counter-increment: step; padding: 0 0 30px; margin-bottom: 30px; border-bottom: 1px dashed var(--rule); }
 .form > li:last-child { border-bottom: none; }
@@ -113,6 +113,14 @@ button { font: inherit; cursor: pointer; }
 .check.red.on span { color: var(--ribbon); }
 .check:hover { color: var(--ink); }
 
+/* The flight list: one typed line per flight, struck out when it's taken out */
+.flight-log { max-height: 340px; overflow-y: auto; margin-top: 10px; border-top: 1px dashed var(--rule); border-bottom: 1px dashed var(--rule); }
+.flight-log .check { display: grid; grid-template-columns: 30px 96px 1fr auto 72px; gap: 10px; width: 100%; align-items: baseline; }
+.flight-log .route { white-space: normal; }
+.flight-log em { color: var(--gold); font-size: 13px; }
+.flight-log .out span { color: var(--faint); }
+.flight-log .out .route { text-decoration: line-through; }
+
 /* ---- Margin: taped-in photo, stamps ---- */
 .margin { position: sticky; top: 24px; }
 .photo { position: relative; background: #f1e9d6; padding: 10px 10px 34px; transform: rotate(1.8deg); box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5); }
@@ -147,10 +155,12 @@ footer { margin-top: 30px; padding-top: 14px; border-top: 3px double var(--rule)
   .masthead span:last-child { display: none; }
   .title-block { grid-template-columns: 1fr; gap: 12px; padding: 20px 0; }
   .globe-wrap { max-width: 320px; margin: 0 auto; }
-  .body { grid-template-columns: 1fr; gap: 30px; }
+  .body { grid-template-columns: minmax(0, 1fr); gap: 30px; }
   .margin { position: static; max-width: 320px; width: 100%; margin: 0 auto; }
   .flight-head, .flight-row { grid-template-columns: 1fr 56px 56px 30px; }
   .flight-head span:nth-child(4), .flight-row input[type='time'] { display: none; }
+  .flight-log .check { grid-template-columns: 30px 92px 1fr; }
+  .flight-log .check > :nth-child(n + 4) { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .cursor { animation: none; }
@@ -159,7 +169,7 @@ footer { margin-top: 30px; padding-top: 14px; border-top: 3px double var(--rule)
 /* Period picker */
 .period { margin-top: 22px; max-width: 460px; }
 .period .field { cursor: default; }
-select { font: inherit; font-size: 15px; color: var(--ink); background: transparent; border: none; flex: 1; cursor: pointer; color-scheme: dark; }
+select { font: inherit; font-size: 15px; color: var(--ink); background: transparent; border: none; flex: 1; min-width: 0; cursor: pointer; color-scheme: dark; }
 select:focus { outline: none; }
 input[type='month'] { color-scheme: dark; }
 .period .row { align-items: baseline; gap: 12px; }

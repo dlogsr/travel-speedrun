@@ -6,10 +6,20 @@ import type {WorkerRequest, WorkerResponse} from '../core/worker';
 import {FPS, HEIGHT, WIDTH, fmt, miles} from '../video/constants';
 import {makeTiming, periodLabel, type Highlights, type Period} from '../video/speedrunTiming';
 import {TravelStory, storyDuration, type TravelStoryProps} from '../video/SpeedRunStory';
+import {FlightList} from './FlightList';
 import {DEMO_ROUTES, HeroGlobe, Stamps, type Stamp} from './Decor';
 
 const BASE = import.meta.env.BASE_URL;
 const FLIGHTS_KEY = 'travel-speedrun:flights';
+const REMOVED_KEY = 'travel-speedrun:removed';
+// A saved list, or empty if there's none (or it's unreadable)
+const saved = <T,>(key: string): T[] => {
+  try {
+    return JSON.parse(localStorage.getItem(key) ?? '[]');
+  } catch {
+    return [];
+  }
+};
 
 const emptyRow = (): ManualFlight => ({date: '', from: '', to: '', time: ''});
 // "2019-05-04, JFK, LHR[, 18:30]" per line (commas, tabs or spaces)
@@ -44,13 +54,8 @@ const toRange = (choice: Choice, custom: {from: string; to: string}): Range | nu
 
 export const App: React.FC = () => {
   const [files, setFiles] = useState<File[]>([]);
-  const [flights, setFlights] = useState<ManualFlight[]>(() => {
-    try {
-      return JSON.parse(localStorage.getItem(FLIGHTS_KEY) ?? '[]');
-    } catch {
-      return [];
-    }
-  });
+  const [flights, setFlights] = useState<ManualFlight[]>(() => saved(FLIGHTS_KEY));
+  const [removed, setRemoved] = useState<string[]>(() => saved(REMOVED_KEY)); // ids of flights that never happened
   const [airports, setAirports] = useState<Airports | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -63,17 +68,21 @@ export const App: React.FC = () => {
   const [render, setRender] = useState<{progress: number; url?: string; error?: string} | null>(null);
   const abort = useRef<AbortController | null>(null);
   const worker = useRef<Worker | null>(null);
+  const builtKey = useRef<string | null>(null); // the period the highlight choices belong to
   const [span, setSpan] = useState<Range | null>(null); // what the loaded Timeline covers
   const [loaded, setLoaded] = useState(false);
   const [choice, setChoice] = useState<Choice>('all');
   const [custom, setCustom] = useState({from: '', to: ''});
   const range = toRange(choice, custom);
   const rangeKey = JSON.stringify(range);
+  const extractKey = JSON.stringify([range, removed]);
 
   useEffect(() => {
     fetch(`${BASE}data/airports.json`).then((r) => r.json()).then(setAirports);
   }, []);
   useEffect(() => localStorage.setItem(FLIGHTS_KEY, JSON.stringify(flights.filter((f) => f.date || f.from || f.to))), [flights]);
+
+  useEffect(() => localStorage.setItem(REMOVED_KEY, JSON.stringify(removed)), [removed]);
 
   const badCode = (code: string) => code.length === 3 && airports && !airports[code.toUpperCase()];
   const validFlights = flights.filter((f) => /^\d{4}-\d{2}-\d{2}$/.test(f.date) && airports?.[f.from.toUpperCase()] && airports?.[f.to.toUpperCase()]);
@@ -89,9 +98,10 @@ export const App: React.FC = () => {
   const yearsInSpan = fullSpan ? Array.from({length: +fullSpan.to.slice(0, 4) - +fullSpan.from.slice(0, 4) + 1}, (_, i) => String(+fullSpan.to.slice(0, 4) - i)) : [];
 
   const extractRange = (r: Range | null) => {
+    abort.current?.abort(); // a video being made now would be out of date
     setError(null);
     setRender(null);
-    worker.current?.postMessage({type: 'extract', manual: validFlights, range: r} satisfies WorkerRequest);
+    worker.current?.postMessage({type: 'extract', manual: validFlights, range: r, removed} satisfies WorkerRequest);
   };
 
   const build = () => {
@@ -99,6 +109,7 @@ export const App: React.FC = () => {
     setHistory(null);
     setRender(null);
     setLoaded(false);
+    builtKey.current = null;
     worker.current?.terminate();
     const w = new Worker(new URL('../core/worker.ts', import.meta.url), {type: 'module'});
     worker.current = w;
@@ -108,7 +119,7 @@ export const App: React.FC = () => {
       else if (m.type === 'loaded') {
         setSpan(m.span);
         setLoaded(true);
-        w.postMessage({type: 'extract', manual: validFlights, range} satisfies WorkerRequest);
+        w.postMessage({type: 'extract', manual: validFlights, range, removed} satisfies WorkerRequest);
       } else {
         setStatus(null);
         if (m.type === 'error') {
@@ -119,28 +130,37 @@ export const App: React.FC = () => {
           setHistory(m.history);
           setTrips(m.history.allTrips);
           setBuilt(m.range);
-          setRtwOn(m.history.rtw.map(() => true));
-          setSpotCC(m.history.spotlightCandidates[0]?.cc ?? '');
+          // Taking out a flight keeps the highlights you picked; a new period starts over
+          const key = JSON.stringify(m.range);
+          const same = builtKey.current === key;
+          builtKey.current = key;
+          const {rtw, spotlightCandidates} = m.history;
+          setRtwOn((on) => (same && on.length === rtw.length ? on : rtw.map(() => true)));
+          setSpotCC((cc) => (same && (!cc || spotlightCandidates.some((c) => c.cc === cc)) ? cc : (spotlightCandidates[0]?.cc ?? '')));
         }
       }
     };
     w.postMessage({type: 'load', files, base: BASE} satisfies WorkerRequest);
   };
   useEffect(() => () => worker.current?.terminate(), []);
-  // A new period re-runs extraction on the already-loaded Timeline
-  const lastKey = useRef(rangeKey);
+  // A new period, or taking out a flight, re-runs extraction on the already-loaded Timeline
+  const lastKey = useRef(extractKey);
   useEffect(() => {
-    if (!loaded || lastKey.current === rangeKey) return;
-    lastKey.current = rangeKey;
+    if (!loaded || lastKey.current === extractKey) return;
+    lastKey.current = extractKey;
     extractRange(range);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rangeKey, loaded]);
+  }, [extractKey, loaded]);
   useEffect(() => {
-    if (!loaded) lastKey.current = rangeKey;
+    if (!loaded) lastKey.current = extractKey;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded]);
 
   const trip = (built && choice === tripChoice({start: built.from, end: built.to}) && trips.find((tr) => tripChoice(tr) === choice)) || null;
+  // Taking out a flight can end the picked trip (no way there, no trip): go back to all time
+  useEffect(() => {
+    if (history && built && choice === tripChoice({start: built.from, end: built.to}) && !trip) setChoice('all');
+  }, [history, built, choice, trip]);
   const highlights: Highlights | null = useMemo(() => {
     if (!history) return null;
     if (trip) return {rtw: [], spotlight: null, trip: {title: trip.title, subtitle: stopsOf(trip), days: trip.days}};
@@ -383,9 +403,10 @@ export const App: React.FC = () => {
                   {line('period', label)}
                 </div>
                 <p className="note">
-                  {history.stats.inferred} flights were inferred from location jumps Google didn’t record; {history.stats.excluded} “flights” were
+                  {history.stats.inferred} flights were guessed from location jumps Google didn’t record; {history.stats.excluded} “flights” were
                   really drives, trains or GPS glitches.
                 </p>
+                <FlightList flights={history.flightLog} removed={removed} onChange={setRemoved} />
                 <h3>Highlights</h3>
                 <div className="checks">
                   {!trip && history.rtw.map((r, i) => (
