@@ -3,6 +3,7 @@
 import {geoGraticule10, geoNaturalEarth1, geoOrthographic, geoPath, GeoProjection} from 'd3-geo';
 import {feature, mesh} from 'topojson-client';
 import type {Topology} from 'topojson-specification';
+import {Audio} from '@remotion/media';
 import {AbsoluteFill, Easing, interpolate, Sequence, useCurrentFrame} from 'remotion';
 import landTopo from 'world-atlas/land-50m.json';
 import countriesTopo from 'world-atlas/countries-50m.json';
@@ -196,15 +197,16 @@ const Outro: React.FC = () => {
   );
 };
 
-export type TravelStoryProps = {history: History; highlights: Highlights; counts: boolean; period: Period};
+export type TravelStoryProps = {history: History; highlights: Highlights; counts: boolean; period: Period; soundUrl: string | null};
 
 // The 9:16 Story: tilted globe speed run, city names collecting in the background, each arrival labeled at its
 // dot and flashed under the year with its flag; ends on a flat world map with the totals.
-// counts: show "×n" on repeat visits
-export const TravelStory: React.FC<TravelStoryProps> = ({history, highlights, counts, period}) => (
+// counts: show "×n" on repeat visits. soundUrl: the soundtrack from sound.ts, or null for a silent video
+export const TravelStory: React.FC<TravelStoryProps> = ({history, highlights, counts, period, soundUrl}) => (
   <TimingContext.Provider value={makeTiming(history, highlights, period)}>
     <ShowCountsContext.Provider value={counts}>
       <StoryBody />
+      {soundUrl && <Audio src={soundUrl} />}
     </ShowCountsContext.Provider>
   </TimingContext.Provider>
 );

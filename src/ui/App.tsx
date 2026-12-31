@@ -7,10 +7,12 @@ import {FPS, HEIGHT, WIDTH, fmt, miles} from '../video/constants';
 import {makeTiming, periodLabel, type Highlights, type Period} from '../video/speedrunTiming';
 import {TravelStory, storyDuration, type TravelStoryProps} from '../video/SpeedRunStory';
 import {FlightList} from './FlightList';
+import {useSoundtrack} from './useSoundtrack';
 import {DEMO_ROUTES, HeroGlobe, Stamps, type Stamp} from './Decor';
 
 const BASE = import.meta.env.BASE_URL;
 const FLIGHTS_KEY = 'travel-speedrun:flights';
+const OUTDATED = 'outdated'; // why a render was stopped, when it wasn't the user
 const REMOVED_KEY = 'travel-speedrun:removed';
 // A saved list, or empty if there's none (or it's unreadable)
 const saved = <T,>(key: string): T[] => {
@@ -65,6 +67,7 @@ export const App: React.FC = () => {
   const [rtwOn, setRtwOn] = useState<boolean[]>([]);
   const [spotCC, setSpotCC] = useState<string>('');
   const [counts, setCounts] = useState(true);
+  const [sound, setSound] = useState(true);
   const [render, setRender] = useState<{progress: number; url?: string; error?: string} | null>(null);
   const abort = useRef<AbortController | null>(null);
   const worker = useRef<Worker | null>(null);
@@ -98,9 +101,7 @@ export const App: React.FC = () => {
   const yearsInSpan = fullSpan ? Array.from({length: +fullSpan.to.slice(0, 4) - +fullSpan.from.slice(0, 4) + 1}, (_, i) => String(+fullSpan.to.slice(0, 4) - i)) : [];
 
   const extractRange = (r: Range | null) => {
-    abort.current?.abort(); // a video being made now would be out of date
     setError(null);
-    setRender(null);
     worker.current?.postMessage({type: 'extract', manual: validFlights, range: r, removed} satisfies WorkerRequest);
   };
 
@@ -176,32 +177,45 @@ export const App: React.FC = () => {
     return {from: range.from > data.from ? range.from : data.from, to: range.to < data.to ? range.to : data.to};
   }, [history, fullSpan, rangeKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const label = period ? periodLabel(period) : '';
-  const props: TravelStoryProps | null = history && highlights && period ? {history, highlights, counts, period} : null;
-  const duration = props ? storyDuration(makeTiming(props.history, props.highlights, props.period)) : 1;
+  const timing = history && highlights && period ? makeTiming(history, highlights, period) : null;
+  const duration = timing ? storyDuration(timing) : 1;
+  const {url: soundUrl, ready: soundReady} = useSoundtrack(timing, duration, sound);
+  const props: TravelStoryProps | null = history && highlights && period ? {history, highlights, counts, period, soundUrl} : null;
+
+  // Any change makes the finished video, or the one being made, out of date
+  useEffect(() => {
+    abort.current?.abort(OUTDATED);
+    setRender(null);
+  }, [history, highlights, counts, sound]);
 
   const exportVideo = async () => {
     if (!props) return;
-    const check = await canRenderMediaOnWeb({width: WIDTH, height: HEIGHT, container: 'mp4', videoCodec: 'h264', muted: true});
+    const check = await canRenderMediaOnWeb({width: WIDTH, height: HEIGHT, container: 'mp4', videoCodec: 'h264', audioCodec: 'aac', muted: !sound});
     if (!check.canRender) {
       setRender({progress: 0, error: check.issues.map((i) => i.message).join(' ') || "This browser can't make videos. Try Chrome on a computer."});
       return;
     }
-    abort.current = new AbortController();
+    const {signal} = (abort.current = new AbortController());
     setRender({progress: 0});
     try {
+      const inputProps = {...props, soundUrl: await soundReady.current};
+      if (signal.aborted) return;
       const result = await renderMediaOnWeb({
-        composition: {id: 'TravelStory', component: TravelStory, durationInFrames: duration, fps: FPS, width: WIDTH, height: HEIGHT, defaultProps: props},
-        inputProps: props,
+        composition: {id: 'TravelStory', component: TravelStory, durationInFrames: duration, fps: FPS, width: WIDTH, height: HEIGHT, defaultProps: inputProps},
+        inputProps,
         container: 'mp4',
         videoCodec: 'h264',
-        muted: true,
-        signal: abort.current.signal,
-        onProgress: (p) => setRender((r) => ({...r, progress: p.progress})),
+        audioCodec: 'aac',
+        muted: !sound,
+        signal,
+        onProgress: (p) => !signal.aborted && setRender((r) => ({...r, progress: p.progress})),
       });
       const blob = await result.getBlob();
+      if (signal.aborted) return;
       setRender({progress: 1, url: URL.createObjectURL(blob)});
     } catch (err) {
-      setRender({progress: 0, error: abort.current.signal.aborted ? 'Stopped.' : err instanceof Error ? err.message : String(err)});
+      if (signal.reason === OUTDATED) return;
+      setRender({progress: 0, error: signal.aborted ? 'Stopped.' : err instanceof Error ? err.message : String(err)});
     }
   };
 
@@ -421,6 +435,9 @@ export const App: React.FC = () => {
                   ))}
                   <button className={`check ${counts ? 'on' : ''}`} onClick={() => setCounts(!counts)}>
                     <span>[{counts ? 'x' : ' '}]</span> show ×n on repeat visits
+                  </button>
+                  <button className={`check ${sound ? 'on' : ''}`} onClick={() => setSound(!sound)}>
+                    <span>[{sound ? 'x' : ' '}]</span> sound: a whoosh for each flight, a chime for each new country
                   </button>
                 </div>
               </li>

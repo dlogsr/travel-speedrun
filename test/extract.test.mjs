@@ -9,6 +9,9 @@ const vite = await createServer({server: {middlewareMode: true, ws: false, watch
 after(() => vite.close());
 const {extract, haversineKm} = await vite.ssrLoadModule('/src/core/extract.ts');
 const {normalizeTimeline} = await vite.ssrLoadModule('/src/core/normalize.ts');
+const {makeTiming} = await vite.ssrLoadModule('/src/video/speedrunTiming.ts');
+const {cuesFor} = await vite.ssrLoadModule('/src/video/soundCues.ts');
+const {renderSound, SAMPLE_RATE} = await vite.ssrLoadModule('/src/video/sound.ts');
 const cities = JSON.parse(fs.readFileSync(new URL('../public/data/cities.json', import.meta.url), 'utf8'));
 
 // ---- A made-up traveler: lives in San Francisco, spends New Year in Tokyo and most of March in London ----
@@ -76,6 +79,20 @@ test('a flight you take out is gone from everything but the list', () => {
   assert.deepEqual(h.flightLog.filter((f) => f.removed).map((f) => f.id), [toLondon.id]);
   // Same id when a single period is picked
   assert.ok(run('2020-03-01', '2020-03-31').flightLog.some((f) => f.id === toLondon.id));
+});
+
+test('the soundtrack follows the picture and never clips', () => {
+  const timing = makeTiming(run(), {rtw: [], spotlight: null, trip: null}, {from: '2019-06-01', to: '2020-12-31'});
+  const cues = cuesFor(timing);
+  assert.deepEqual(cues.filter((c) => c.kind === 'whoosh').map((c) => c.f), timing.FLIGHTS.map((x) => x.f));
+  assert.equal(cues.filter((c) => c.kind === 'country').length, 2); // Japan and the UK, not home
+  const [left, right] = renderSound(cues, timing.duration);
+  assert.equal(left.length, Math.round((timing.duration * SAMPLE_RATE) / 30));
+  let peak = 0;
+  for (const ch of [left, right]) for (const v of ch) peak = Math.max(peak, Math.abs(v));
+  assert.ok(peak > 0.05 && peak <= 0.81, `peak ${peak}`);
+  // Silent until the first flight takes off
+  assert.ok(left.subarray(0, Math.floor((timing.FLIGHTS[0].f - 1) * (SAMPLE_RATE / 30))).every((v) => v === 0));
 });
 
 // ---- Your own record, if it's here. Location history is never committed, so this skips everywhere else. ----
