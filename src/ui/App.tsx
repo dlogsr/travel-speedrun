@@ -5,9 +5,9 @@ import type {Airports, History, ManualFlight, Range, TripAbroad} from '../core/e
 import type {WorkerRequest, WorkerResponse} from '../core/worker';
 import {FPS, HEIGHT, WIDTH, fmt, miles} from '../video/constants';
 import {makeTiming, periodLabel, type Highlights, type Period} from '../video/speedrunTiming';
-import {renderSound, toWav} from '../video/sound';
 import {TravelStory, storyDuration, type TravelStoryProps} from '../video/SpeedRunStory';
 import {FlightList} from './FlightList';
+import {useSoundtrack} from './useSoundtrack';
 import {DEMO_ROUTES, HeroGlobe, Stamps, type Stamp} from './Decor';
 
 const BASE = import.meta.env.BASE_URL;
@@ -179,8 +179,7 @@ export const App: React.FC = () => {
   const label = period ? periodLabel(period) : '';
   const timing = history && highlights && period ? makeTiming(history, highlights, period) : null;
   const duration = timing ? storyDuration(timing) : 1;
-  const soundUrl = useMemo(() => (sound && timing ? URL.createObjectURL(toWav(renderSound(timing, duration))) : null), [sound, timing, duration]);
-  useEffect(() => () => void (soundUrl && URL.revokeObjectURL(soundUrl)), [soundUrl]);
+  const {url: soundUrl, ready: soundReady} = useSoundtrack(timing, duration, sound);
   const props: TravelStoryProps | null = history && highlights && period ? {history, highlights, counts, period, soundUrl} : null;
 
   // Any change makes the finished video, or the one being made, out of date
@@ -191,7 +190,7 @@ export const App: React.FC = () => {
 
   const exportVideo = async () => {
     if (!props) return;
-    const check = await canRenderMediaOnWeb({width: WIDTH, height: HEIGHT, container: 'mp4', videoCodec: 'h264', audioCodec: 'aac', muted: !soundUrl});
+    const check = await canRenderMediaOnWeb({width: WIDTH, height: HEIGHT, container: 'mp4', videoCodec: 'h264', audioCodec: 'aac', muted: !sound});
     if (!check.canRender) {
       setRender({progress: 0, error: check.issues.map((i) => i.message).join(' ') || "This browser can't make videos. Try Chrome on a computer."});
       return;
@@ -199,13 +198,15 @@ export const App: React.FC = () => {
     const {signal} = (abort.current = new AbortController());
     setRender({progress: 0});
     try {
+      const inputProps = {...props, soundUrl: await soundReady.current};
+      if (signal.aborted) return;
       const result = await renderMediaOnWeb({
-        composition: {id: 'TravelStory', component: TravelStory, durationInFrames: duration, fps: FPS, width: WIDTH, height: HEIGHT, defaultProps: props},
-        inputProps: props,
+        composition: {id: 'TravelStory', component: TravelStory, durationInFrames: duration, fps: FPS, width: WIDTH, height: HEIGHT, defaultProps: inputProps},
+        inputProps,
         container: 'mp4',
         videoCodec: 'h264',
         audioCodec: 'aac',
-        muted: !soundUrl,
+        muted: !sound,
         signal,
         onProgress: (p) => !signal.aborted && setRender((r) => ({...r, progress: p.progress})),
       });

@@ -10,7 +10,8 @@ after(() => vite.close());
 const {extract, haversineKm} = await vite.ssrLoadModule('/src/core/extract.ts');
 const {normalizeTimeline} = await vite.ssrLoadModule('/src/core/normalize.ts');
 const {makeTiming} = await vite.ssrLoadModule('/src/video/speedrunTiming.ts');
-const {cuesFor, renderSound, SAMPLE_RATE} = await vite.ssrLoadModule('/src/video/sound.ts');
+const {cuesFor} = await vite.ssrLoadModule('/src/video/soundCues.ts');
+const {renderSound, SAMPLE_RATE} = await vite.ssrLoadModule('/src/video/sound.ts');
 const cities = JSON.parse(fs.readFileSync(new URL('../public/data/cities.json', import.meta.url), 'utf8'));
 
 // ---- A made-up traveler: lives in San Francisco, spends New Year in Tokyo and most of March in London ----
@@ -85,7 +86,7 @@ test('the soundtrack follows the picture and never clips', () => {
   const cues = cuesFor(timing);
   assert.deepEqual(cues.filter((c) => c.kind === 'whoosh').map((c) => c.f), timing.FLIGHTS.map((x) => x.f));
   assert.equal(cues.filter((c) => c.kind === 'country').length, 2); // Japan and the UK, not home
-  const [left, right] = renderSound(timing, timing.duration);
+  const [left, right] = renderSound(cues, timing.duration);
   assert.equal(left.length, Math.round((timing.duration * SAMPLE_RATE) / 30));
   let peak = 0;
   for (const ch of [left, right]) for (const v of ch) peak = Math.max(peak, Math.abs(v));
