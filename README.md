@@ -38,4 +38,4 @@ Push to `main` on GitHub with Pages set to "GitHub Actions"; `.github/workflows/
 - `src/core/extract.ts` — flights (dropping drives/trains/GPS glitches, inferring ones Google missed), cities, countries, trips,
   home country, round-the-world detection, most-visited country. Always worked out from all the data, then cut to the period
 - `src/video/` — the video (Remotion): tilted globe speed run that morphs into a flat world map. `detail.ts` thins the map and
-  trails to what a pixel can show
+  trails to what a pixel can show. `sound.ts` synthesizes the soundtrack from the same timing

@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@remotion/google-fonts": "4.0.550",
+    "@remotion/media": "4.0.550",
     "@remotion/player": "4.0.550",
     "@remotion/web-renderer": "4.0.550",
     "d3-geo": "3.1.2",
