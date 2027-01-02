@@ -94,9 +94,10 @@ export const manualToSegments = (manual: ManualFlight[], airports: Airports): Se
 /**
  * Home, flights and trips are always worked out from everything, then cut to the range: a trip over New Year
  * belongs to both years, and a month spent abroad doesn't change which country is home.
+ * airports: names the places with no town nearby (Aspen, Kona).
  * removed: ids of flights the user says never happened; trips, countries and miles are worked out without them.
  */
-export const extract = (timeline: Seg[], manual: Seg[], cityRows: CityRow[], range: Range | null = null, removed: string[] = []): History => {
+export const extract = (timeline: Seg[], manual: Seg[], cityRows: CityRow[], range: Range | null = null, removed: string[] = [], airports: Airports = {}): History => {
   const segs = [...timeline, ...manual];
   if (!segs.length) throw new Error('No travel found: add a Timeline file or some flights.');
 
@@ -151,6 +152,18 @@ export const extract = (timeline: Seg[], manual: Seg[], cityRows: CityRow[], ran
     const metro = near.filter((c) => c.km < 80 && c.pop >= 100_000).sort((a, b) => b.pop / (b.km + 15) ** 2 - a.pop / (a.km + 15) ** 2)[0];
     const c = metro ?? near.filter((c) => c.km < 15).sort((a, b) => b.pop - a.pop)[0];
     return c && {...c, name: ALIASES[c.name] ?? c.name};
+  };
+
+  // For lists: the town, or the nearest airport's (towns under 15,000 people aren't in the data)
+  const nameOf = (ll: LatLng) => {
+    const town = snapCity(ll)?.name;
+    if (town) return town;
+    let best: {city: string; km: number} | null = null;
+    for (const [, lat, lon, , city] of Object.values(airports)) {
+      const km = haversineKm(ll, [lat, lon]);
+      if (km < 80 && (!best || km < best.km)) best = {city, km};
+    }
+    return best?.city.split(/[,(]/)[0].trim() || '?';
   };
 
   // ---- Home: per year, the ~10 km cell with the most visit hours; home country = most hours overall ----
@@ -222,6 +235,50 @@ export const extract = (timeline: Seg[], manual: Seg[], cityRows: CityRow[], ran
     f.to = after.visit!.ll;
     Object.assign(f, {km: Math.round(haversineKm(f.from, f.to)), abroad: abroad(f.from) || abroad(f.to)});
   }
+  // Google sometimes starts a flight late or ends it early, somewhere along the way, and calls the rest a drive.
+  // No drive is this fast, so:
+  const TOO_FAST_KMH = 400;
+  const NEARBY_DAYS = 30 / 1440;
+  const groundKm = new Map<Seg, number>(); // what those "drives" really covered on the ground
+  const drives = segs.filter((s) => s.activity && s.activity.type !== 'FLYING' && !s.manual).sort((a, b) => a.start - b.start);
+  const tooFastDrives = drives.filter((s) => haversineKm(s.activity!.from, s.activity!.to) / ((s.end - s.start) / 36e5) > TOO_FAST_KMH);
+  // Where you were in the hour or so before each takeoff (there are far too many points to search them all every time)
+  const hourOf = (ms: number) => Math.floor(ms / 36e5);
+  const takeoffHours = new Set(flights.flatMap((f) => (f.seg ? [hourOf(f.seg.start), hourOf(f.seg.start) - 1] : [])));
+  const seenAt: {t: number; ll: LatLng}[] = [];
+  const saw = (t: number, ll: LatLng) => takeoffHours.has(hourOf(t)) && seenAt.push({t, ll});
+  for (const p of pathPts) saw(p.t, p.ll);
+  for (const s of fixStays) saw(s.start, s.visit!.ll), saw(s.end, s.visit!.ll);
+  for (const s of drives) saw(s.start, s.activity!.from);
+  seenAt.sort((a, b) => a.t - b.t);
+  const inFlight = (ms: number) => flights.some((f) => dayOf(ms) > f.t && dayOf(ms) < f.t + f.dur);
+  for (const f of flights) {
+    if (!f.seg || f.seg.manual) continue;
+    const before = {from: f.from, to: f.to};
+    // Takeoff: seen somewhere else just before, too far away to have driven → it left from there.
+    // (If that's where it landed, you never went anywhere: a GPS glitch, dropped below for being too short.)
+    const start = f.seg.start;
+    const real = seenAt.filter((p) => p.t < start && p.t >= start - NEARBY_DAYS * 864e5 && !inFlight(p.t)).reverse().find((p) => {
+      const km = haversineKm(p.ll, f.from);
+      return km > 150 && km / ((start - p.t) / 36e5) > TOO_FAST_KMH;
+    });
+    if (real) {
+      for (const d of drives) if (Math.abs(d.end - start) < NEARBY_DAYS * 864e5 && haversineKm(d.activity!.to, f.from) < 5) groundKm.set(d, haversineKm(d.activity!.from, real.ll));
+      f.from = real.ll;
+    }
+    // Landing: an impossibly fast "drive" straight on from there is the rest of the flight
+    for (const d of tooFastDrives) {
+      const gap = dayOf(d.start) - (f.t + f.dur);
+      if (gap < -0.001 || gap > NEARBY_DAYS || haversineKm(d.activity!.from, f.to) > 5) continue;
+      f.to = d.activity!.to;
+      f.dur = round(dayOf(d.end) - f.t);
+      groundKm.set(d, 0);
+    }
+    if (f.from === before.from && f.to === before.to) continue;
+    correctedAt.push(f.t);
+    Object.assign(f, {km: Math.round(haversineKm(f.from, f.to)), abroad: abroad(f.from) || abroad(f.to)});
+  }
+  flights = flights.filter((f) => f.km > 80);
   const flightSegs = new Set(flights.map((f) => f.seg));
   const excluded = segs.filter((s) => s.activity?.type === 'FLYING' && !flightSegs.has(s) && inPeriod(dayOf(s.start))).length;
   const sameFlight = (a: Flight, b: Flight) => Math.abs(a.t - b.t) < 1 && haversineKm(a.from, b.from) < 150 && haversineKm(a.to, b.to) < 150;
@@ -251,6 +308,51 @@ export const extract = (timeline: Seg[], manual: Seg[], cityRows: CityRow[], ran
     const hours = km / 800 + 1;
     inferred.push({t: round(Math.max(a.t, b.t - hours / 24)), dur: round(Math.min(hours / 24, gapDays)), from: a.ll, to: b.ll, km: Math.round(km), abroad: abroad(a.ll) || abroad(b.ll), toHome: false, source: 'inferred'});
   }
+  // ---- Flights Google called a drive (or nothing): at one airport, then at another sooner than any car or train ----
+  const AIRPORT_KM = 4;
+  const HOP_KM = 300;
+  const HOP_KMH = 250;
+  const airportGrid = new Map<string, {code: string; ll: LatLng}[]>();
+  for (const [code, [, lat, lon]] of Object.entries(airports)) {
+    const key = `${Math.round(lat)}|${Math.round(lon)}`;
+    if (!airportGrid.has(key)) airportGrid.set(key, []);
+    airportGrid.get(key)!.push({code, ll: [lat, lon]});
+  }
+  const airportAt = ([lat, lon]: LatLng) => {
+    for (const a of [Math.floor(lat), Math.ceil(lat)])
+      for (const o of [Math.floor(lon), Math.ceil(lon)])
+        for (const x of airportGrid.get(`${a}|${o}`) ?? []) if (haversineKm(x.ll, [lat, lon]) < AIRPORT_KM) return x;
+    return null;
+  };
+  let lastAirport: {t: number; code: string; ll: LatLng} | null = null;
+  for (const fix of fixes) {
+    const here = airportAt(fix.ll);
+    if (!here) continue;
+    const a = lastAirport;
+    lastAirport = {t: fix.t, ...here};
+    if (!a || a.code === here.code) continue;
+    const km = haversineKm(a.ll, here.ll);
+    const hours = (fix.t - a.t) * 24;
+    if (km < HOP_KM || km / hours < HOP_KMH || km / hours > 950) continue;
+    if ([...flights, ...inferred].some((f) => f.t < fix.t && f.t + f.dur > a.t)) continue;
+    inferred.push({t: round(a.t), dur: round(fix.t - a.t), from: a.ll, to: here.ll, km: Math.round(km), abroad: abroad(a.ll) || abroad(here.ll), toHome: false, source: 'inferred'});
+  }
+  // Seen at the destination too recently to have flown out and back since: the phone was wrong about being away
+  const firstFixAfter = (t: number) => {
+    let i = 0;
+    let j = fixes.length;
+    while (i < j) {
+      const mid = (i + j) >> 1;
+      if (fixes[mid].t < t) i = mid + 1;
+      else j = mid;
+    }
+    return i;
+  };
+  const neverLeft = (f: Flight) => {
+    const outAndBackDays = (2 * (f.km / 800 + 1.5)) / 24;
+    for (let i = firstFixAfter(f.t + f.dur - outAndBackDays); i < fixes.length && fixes[i].t < f.t; i++) if (haversineKm(fixes[i].ll, f.to) < 100) return true;
+    return false;
+  };
   const keptInferred = inferred.filter((x) => !flights.some((f) => sameFlight(f, x)));
   flights.push(...keptInferred);
   flights.sort((a, b) => a.t - b.t);
@@ -268,6 +370,21 @@ export const extract = (timeline: Seg[], manual: Seg[], cityRows: CityRow[], ran
       flights.splice(i - 1, 2, {...a, to: b.to, dur: round(b.t + b.dur - a.t), km: Math.round(direct), abroad: a.abroad || b.abroad});
       i--;
     }
+  }
+  // A flight to where you already were within the hour, too far from its takeoff to have gone there and back: a GPS glitch
+  flights = flights.filter((f) => {
+    if (f.source === 'inferred') return !neverLeft(f);
+    if (!f.seg || f.seg.manual) return true;
+    const start = f.seg.start;
+    return !seenAt.some((p) => p.t < start && p.t >= start - 3600e3 && haversineKm(p.ll, f.to) < 50 && haversineKm(p.ll, f.from) / ((start - p.t) / 36e5) > TOO_FAST_KMH);
+  });
+  // A guessed flight starts from where the last one landed, if there was no time to get anywhere else
+  for (let i = 1; i < flights.length; i++) {
+    const [a, b] = [flights[i - 1], flights[i]];
+    const km = haversineKm(a.to, b.from);
+    const hours = (b.t - a.t - a.dur) * 24;
+    if (b.source !== 'inferred' || a.source === 'manual' || km < 150 || hours <= 0 || km / hours < TOO_FAST_KMH || haversineKm(a.to, b.to) < 150) continue;
+    Object.assign(b, {from: a.to, km: Math.round(haversineKm(a.to, b.to)), abroad: abroad(a.to) || abroad(b.to)});
   }
   for (const f of flights) {
     f.toHome = countryOf(f.to) === homeCC;
@@ -306,12 +423,25 @@ export const extract = (timeline: Seg[], manual: Seg[], cityRows: CityRow[], ran
     .sort((a, b) => a.t - b.t);
 
   // ---- Distance per day: ground travel + each flight's great-circle km ----
+  // Google also logs some flights a second time as ground travel, and GPS glitches as drives across a continent
+  const MAX_ROAD_KMH = 160;
+  const MAX_RAIL_KMH = 320;
+  const groundKmOf = (s: Seg) => {
+    const {from, to, type, meters} = s.activity!;
+    const [start, end] = [dayOf(s.start), dayOf(s.end)];
+    const hours = Math.max((s.end - s.start) / 36e5, 1 / 60);
+    const max = (type.includes('TRAIN') ? MAX_RAIL_KMH : MAX_ROAD_KMH) * hours;
+    const km = meters! / 1000;
+    const direct = haversineKm(from, to);
+    if (Math.max(km, direct) > 100 && flights.some((f) => Math.min(end, f.t + f.dur) - Math.max(start, f.t) > 0.3 * Math.min(end - start, f.dur))) return 0;
+    return km <= max ? km : direct <= max ? direct : 0;
+  };
   const kmByDay = new Array(nDays).fill(0);
   for (const f of periodFlights) kmByDay[Math.floor(f.t)] += f.km;
   for (const s of segs) {
     if (!s.activity?.meters || s.activity.type === 'FLYING' || !inPeriod(dayOf(s.start))) continue;
     const d = Math.floor(dayOf(s.start));
-    if (d >= 0 && d < nDays) kmByDay[d] += s.activity.meters / 1000;
+    if (d >= 0 && d < nDays) kmByDay[d] += groundKm.get(s) ?? groundKmOf(s);
   }
 
   // ---- Countries: first real stop (30+ min on the ground, not mid-flight, or a landing) ----
@@ -447,7 +577,7 @@ export const extract = (timeline: Seg[], manual: Seg[], cityRows: CityRow[], ran
       end: iso(tr.end),
       days: Math.floor(tr.end) - Math.floor(tr.start) + 1,
       countries: [...cc].map(nameOfCountry),
-      route: [tr.legs[0].from, ...tr.legs.map((f) => f.to)].map((ll) => snapCity(ll)?.name ?? '?'),
+      route: [tr.legs[0].from, ...tr.legs.map((f) => f.to)].map(nameOf),
       rtw: rtwCandidates.includes(tr),
     };
   };
@@ -478,8 +608,8 @@ export const extract = (timeline: Seg[], manual: Seg[], cityRows: CityRow[], ran
     flightLog: logged.map((f) => ({
       id: idOf(f),
       date: iso(f.t + Math.round(f.from[1] / 15) / 24),
-      from: snapCity(f.from)?.name ?? '?',
-      to: snapCity(f.to)?.name ?? '?',
+      from: nameOf(f.from),
+      to: nameOf(f.to),
       km: f.km,
       source: f.source,
       removed: out.has(idOf(f)),

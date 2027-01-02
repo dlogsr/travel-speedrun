@@ -434,10 +434,10 @@ export const App: React.FC = () => {
                     </button>
                   ))}
                   <button className={`check ${counts ? 'on' : ''}`} onClick={() => setCounts(!counts)}>
-                    <span>[{counts ? 'x' : ' '}]</span> show ×n on repeat visits
+                    <span>[{counts ? 'x' : ' '}]</span> show ×n on the map for repeat visits
                   </button>
                   <button className={`check ${sound ? 'on' : ''}`} onClick={() => setSound(!sound)}>
-                    <span>[{sound ? 'x' : ' '}]</span> sound: a whoosh for each flight, a chime for each new country
+                    <span>[{sound ? 'x' : ' '}]</span> sound: a note for each city, a chime for each new country
                   </button>
                 </div>
               </li>

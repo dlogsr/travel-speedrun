@@ -201,7 +201,7 @@ export type TravelStoryProps = {history: History; highlights: Highlights; counts
 
 // The 9:16 Story: tilted globe speed run, city names collecting in the background, each arrival labeled at its
 // dot and flashed under the year with its flag; ends on a flat world map with the totals.
-// counts: show "×n" on repeat visits. soundUrl: the soundtrack from sound.ts, or null for a silent video
+// counts: show "×n" on the map labels of repeat visits. soundUrl: the soundtrack from sound.ts, or null for a silent video
 export const TravelStory: React.FC<TravelStoryProps> = ({history, highlights, counts, period, soundUrl}) => (
   <TimingContext.Provider value={makeTiming(history, highlights, period)}>
     <ShowCountsContext.Provider value={counts}>

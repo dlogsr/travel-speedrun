@@ -1,5 +1,5 @@
-// The soundtrack, made from the same timing as the picture: a whoosh for each flight, a note for each city, a
-// chime for each new country, and a chord as the globe opens into the map. All synthesized, so no audio files.
+// The soundtrack, made from the same timing as the picture: a note for each city, a chime for
+// each new country, and a chord as the globe opens into the map. All synthesized, so no audio files.
 // Runs in soundWorker.ts, so it stays clear of React and Remotion; soundCues.ts decides what plays when.
 import {FPS} from './constants';
 
@@ -10,42 +10,11 @@ const SCALE = [0, 2, 4, 7, 9];
 const note = (step: number) => 293.66 * 2 ** (Math.floor(step / 5) + SCALE[((step % 5) + 5) % 5] / 12);
 
 export type Cue =
-  | {kind: 'whoosh'; f: number; frames: number; gain: number; pan: number} // pan: -1 heading west, 1 heading east
   | {kind: 'city'; f: number; step: number; gain: number}
   | {kind: 'country'; f: number; step: number; gain: number}
   | {kind: 'ending'; f: number; gain: number};
 
 type Stereo = [Float32Array, Float32Array];
-
-// Filtered noise that swells and fades, brightening as the plane passes, and travels the way the flight goes
-const whoosh = ([left, right]: Stereo, start: number, length: number, gain: number, pan: number) => {
-  let seed = (start | 1) >>> 0;
-  let low = 0;
-  let band = 0;
-  let [swell, cut, l, r] = [0, 0, 0, 0];
-  for (let i = 0; i < length; i++) {
-    // The shape changes slowly, so once every 32 samples is plenty
-    if (i % 32 === 0) {
-      const p = i / length;
-      swell = Math.sin(Math.PI * p ** 0.7) ** 2;
-      cut = 2 * Math.sin((Math.PI * (350 + 1100 * swell)) / SAMPLE_RATE);
-      const side = 0.7 * pan * (2 * p - 1);
-      l = Math.sqrt((1 - side) / 2);
-      r = Math.sqrt((1 + side) / 2);
-    }
-    seed ^= seed << 13;
-    seed ^= seed >>> 17;
-    seed ^= seed << 5;
-    const noise = (seed >>> 0) / 2147483648 - 1;
-    low += cut * band;
-    band += cut * (noise - low - 0.8 * band);
-    const at = start + i;
-    if (at < 0 || at >= left.length) continue;
-    const v = band * swell * gain;
-    left[at] += v * l;
-    right[at] += v * r;
-  }
-};
 
 // A struck tone: partials that ring at multiples of the note and die away, the high ones first
 type Partial = [ratio: number, level: number, decay: number];
@@ -79,8 +48,7 @@ export const renderSound = (cues: Cue[], frames: number): Stereo => {
   const out: Stereo = [new Float32Array(length), new Float32Array(length)];
   const at = (f: number) => Math.round(f * PER_FRAME);
   for (const c of cues) {
-    if (c.kind === 'whoosh') whoosh(out, at(c.f), at(c.frames), c.gain, c.pan);
-    else if (c.kind === 'city') strike(out, at(c.f), note(c.step), c.gain, MARIMBA);
+    if (c.kind === 'city') strike(out, at(c.f), note(c.step), c.gain, MARIMBA);
     else if (c.kind === 'country') {
       strike(out, at(c.f), note(c.step), c.gain, BELL);
       strike(out, at(c.f + 3), note(c.step + 3), c.gain * 0.8, BELL);

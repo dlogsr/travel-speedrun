@@ -53,7 +53,7 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
     }
     post({type: 'progress', message: 'Finding flights, trips and cities…'});
     const {cities, airports} = await loadData();
-    post({type: 'done', history: extract(timeline, manualToSegments(req.manual, airports), cities, req.range, req.removed), range: req.range});
+    post({type: 'done', history: extract(timeline, manualToSegments(req.manual, airports), cities, req.range, req.removed, airports), range: req.range});
   } catch (err) {
     post({type: 'error', message: err instanceof Error ? err.message : String(err)});
   }

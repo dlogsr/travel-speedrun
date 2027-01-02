@@ -23,7 +23,7 @@ export const PALETTES = {
   green: {home: '#7fb59a', abroad: '#4ade80'},
 } satisfies Record<string, Palette>;
 export const PaletteContext = createContext<Palette>(PALETTES.default);
-// Whether repeat visits show their "×n" count (labels still grow and turn gold either way)
+// Whether labels on the map show "×n" on repeat visits (they still grow and turn gold either way). The line under the year always does.
 export const ShowCountsContext = createContext(true);
 const styleOf = (x: {abroad: boolean; win: number}, windows: Timing['WINDOW_FRAMES'], palette: Palette): Style => {
   const w = windows[x.win];
@@ -423,7 +423,6 @@ export const Hud: React.FC<{
   countryToast?: boolean;
 }> = ({frame, cityFlash = false, holdStats = false, uniform = false, flags = false, countryToast = true}) => {
   const timing = useTiming();
-  const showCounts = useContext(ShowCountsContext);
   const {COUNTRIES, FLIGHTS, WINDOW_FRAMES, dateAtFrame, dayAtFrame, kmUpToFrame, sweepEnd, trip} = timing;
   const date = dateAtFrame(frame);
   const opacity = interpolate(frame, [SR.sweepStart + 15, SR.sweepStart + 30, sweepEnd, sweepEnd + 15], [0, 1, 1, 0], clamp);
@@ -470,7 +469,7 @@ export const Hud: React.FC<{
                 opacity={cityOpacity}
                 scale={cityPop}
                 flag={flags ? city.cc : undefined}
-                count={flags && showCounts ? city.n : 1}
+                count={flags ? city.n : 1}
               />
             ) : (
               <div style={{fontWeight: 700, fontSize: 30, letterSpacing: 1, marginTop: 10, color: COLORS.text}}>{feature.subtitle}</div>
@@ -485,7 +484,7 @@ export const Hud: React.FC<{
             opacity={cityOpacity}
             scale={cityPop}
             flag={flags ? city.cc : undefined}
-            count={flags && showCounts ? city.n : 1}
+            count={flags ? city.n : 1}
           />
         )}
         <div
